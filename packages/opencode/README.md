@@ -2,14 +2,14 @@
 
 Share reusable prompt text across native OpenCode agents, commands and on-demand skills with explicit inline includes.
 
-Requires Node **22.18+**. Tested with OpenCode **1.19.x**, starting at **1.19.0**.
+Requires Node **22.18+** and OpenCode 2. Tested with OpenCode **2.4.x**, starting at **2.4.0**. OpenCode 1 needs the 0.3 releases of this package.
 
 ## Install
 
-Add the package to `plugin` in `opencode.jsonc`, and to `tui.jsonc` for the prompt viewer:
+Add the package to `plugins` in `opencode.jsonc`. The one entry loads both the server part and the prompt viewer:
 
 ```jsonc
-{ "plugin": ["@lunchbox-labs/opencode-prompt-composer"] }
+{ "plugins": ["@lunchbox-labs/opencode-prompt-composer"] }
 ```
 
 ## Include shared text
@@ -30,15 +30,15 @@ Review the supplied changes.
 Distinguish observed behavior from assumptions.
 ```
 
-Use `{{include?:personal/review.md}}` for an include that may be absent, and run `/view-prompts` to read the loaded agent and command text. Restart the OpenCode server after editing snippets. A problem with an include shows a warning toast and never stops a prompt from loading; [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage#snippet-lifetime) describes what is kept.
+Use `{{include?:personal/review.md}}` for an include that may be absent, and run `/view-prompts` to read the loaded agent prompts and skills. A command's includes expand in the prompt it submits, and so do includes in a prompt you type. Edited snippets are read again at the next prompt, without a restart. A problem with an include shows a warning toast and never stops a prompt from loading; [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage#problems) describes what is kept.
 
 ## Documentation
 
 The [wiki](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki) has the full guides:
 
-- [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage): includes, optional includes, the prompt viewer and native file references.
+- [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage): includes, optional includes, where they expand, the prompt viewer and native file references.
 - [Discovery](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Discovery): prompt directories, precedence and limits.
-- [Migration](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Migration): older Prompt Composer settings and Config Composer ordering.
+- [Migration](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Migration): moving from OpenCode 1, and older Prompt Composer settings.
 - [Developer](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Developer): development, compatibility testing and publishing.
 
 [Review guidance](docs/examples/review/) and [On-demand verification](docs/examples/skill-guidance/) are runnable example projects, each with a walkthrough. Published versions are listed on [npm](https://www.npmjs.com/package/@lunchbox-labs/opencode-prompt-composer?activeTab=versions).

@@ -2,13 +2,55 @@
 
 This document describes the state Prompt Composer keeps across hooks, events and reloads. Update it in the same PR as any change to these states, their triggers or their exits, following the [state machine conventions](https://github.com/lunchbox-labs/.github/blob/main/agent-guidance/state-machines.md), and cover each transition you add or change in `packages/core/tests/`. Paths below are relative to `packages/core`, which the build bundles into both host packages. Known bugs belong in issues, not here.
 
-OpenCode and Kilo rerun the server plugin's factory on every instance load but keep the imported module, so module-level state lasts for the process and closure state is rebuilt on each reload. The bundle emits each core module once per package, so a package has one copy of each module-level state; a module that several entries use, such as the include engine and its error classes, goes to a chunk they share. Every state below is the same for both hosts except where a host profile (`src/host.ts`) is named.
+The core holds one adapter per plugin API generation over shared modules, and each has its own machines:
 
-## Snippet capture cache
+- [Shared](#shared): capture attempts, composition and expansion, used by both generations.
+- [Generation 1](#generation-1-kilo) (`src/v1`): the adapter the Kilo package bundles.
+- [Generation 2](#generation-2-opencode) (`src/v2`): the adapter the OpenCode package bundles.
 
-`snapshots` in `src/startup-snippets.ts` maps each host name and resolved directory and worktree pair to the promise of its capture. `startupSnippets` returns the existing promise for a key, so every factory for the same project and host shares one capture until the host restarts, and two hosts never share one. The capture resolves the host's home and custom config directory once, when it starts; the Kilo profile trims surrounding whitespace from the home directory first, as Kilo does.
+The bundle emits each core module once per package, so a package has one copy of each module-level state; a module that several entries use, such as the include engine and its error classes, goes to a chunk they share. A host profile (`src/host.ts`) is named wherever it changes a machine.
 
-- The first factory for a key starts `capture()`.
+## Shared
+
+### Capture attempts
+
+`captureSnippets` in `src/snippets.ts` makes up to `CAPTURE_ATTEMPTS` (3) attempts. Each one discovers files leniently, reads each file into a source or an error, then confirms nothing changed:
+
+- Successful reads are re-read; one that now differs or fails is a change.
+- Failed reads are then read again, as when an editor was saving the file mid-read. A read that failed because the file was replaced between being checked and opened is always a change; any other failed read is a change when it now succeeds or fails with a different message. A failure that repeats unchanged, such as an invalid or unreadable file, is kept.
+- The inventory is discovered again; a different set of discovered directories, names or paths is a change.
+
+A change starts another attempt. On the last attempt the latest reads are kept with a warning that ends in the caller's retry advice: to restart the host once edits settle on generation 1, or that prompt files are read again when the next prompt is submitted on generation 2. The result is frozen inside the `expand` and `expandLoaded` closures, and an error entry is thrown again each time an include uses it. The capture's `digest` covers the directories, every read or read error and the warnings, so two captures with the same digest expand and warn alike.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Attempt
+    Attempt --> [*]: discovery throws, capture rejects
+    Attempt --> Verify
+    Verify --> Attempt: reads, failed reads or inventory changed, attempts left
+    Verify --> Published: unchanged, repeated failures kept
+    Verify --> PublishedWithWarning: changed on the last attempt, retry advice
+    Published --> [*]
+    PublishedWithWarning --> [*]
+```
+
+### Composition and expansion
+
+These have no state that outlives one call:
+
+- Include expansion (`src/include-core.ts`) is a generator that yields each reference it needs, driven by an asynchronous reader (`expandWithReader`) or one that reads snippets already in memory without yielding to the event loop (`expandWithLoadedReader`). It tracks an include count, `limitReported` and the recursion stack for cycle checks. An escaped marker is written literally, a malformed one is left as written with a warning, a failing one expands to nothing with a warning, and exceeding `promptSize` throws an `IncludeError` that the caller turns into a fallback.
+- `src/composition.ts` gives one text its outcome: composed, composed with problems, or native kept (an empty result with problems, or expansion threw, for example at the size limit).
+- Discovery (`src/discovery.ts`) counts entries and, in lenient mode, leaves out entries that fail with `leaveOut`. `EntryLimitError` stops the walk and becomes one warning.
+
+## Generation 1 (Kilo)
+
+Kilo reruns the server plugin's factory on every instance load but keeps the imported module, so module-level state lasts for the process and closure state is rebuilt on each reload.
+
+### Snippet capture cache
+
+`snapshots` in `src/v1/startup-snippets.ts` maps each host name and resolved directory and worktree pair to the promise of its capture. `startupSnippets` returns the existing promise for a key, so every factory for the same project and host shares one capture until the host restarts, and two hosts never share one. The capture resolves the host's home and custom config directory once, when it starts; the Kilo profile trims surrounding whitespace from the home directory first, as Kilo does.
+
+- The first factory for a key starts a capture ([capture attempts](#capture-attempts)).
 - A capture that resolves, with or without warnings, is kept for the rest of the process.
 - A capture that rejects, which in practice means `discoveryDirectories` failed (the ancestor limit, or an unexpected `lstat` error on a project config directory such as `.opencode`, `.kilocode` or `.kilo`), is evicted so a later factory captures again. Every factory that received the promise while it was pending keeps the rejection, so its config hooks keep the native prompts with an error toast until the next reload.
 
@@ -23,31 +65,9 @@ stateDiagram-v2
     Resolved --> [*]: process exit
 ```
 
-## Capture attempts
+### Server plugin instance
 
-`capture()` makes up to `CAPTURE_ATTEMPTS` (3) attempts. Each one discovers files leniently, reads each file into a source or an error, then confirms nothing changed:
-
-- Successful reads are re-read; one that now differs or fails is a change.
-- Failed reads are then read again, as when an editor was saving the file mid-read. A read that failed because the file was replaced between being checked and opened is always a change; any other failed read is a change when it now succeeds or fails with a different message. A failure that repeats unchanged, such as an invalid or unreadable file, is kept.
-- The inventory is discovered again; a different set of discovered directories, names or paths is a change.
-
-A change starts another attempt. On the last attempt the latest reads are kept with a warning to restart the host (named by its profile) once edits settle. The result is frozen inside the `expand` closure, and an error entry is thrown again each time an include uses it; an entry for a file that was still being replaced says to restart the host once edits settle, since every later hook reuses the capture.
-
-```mermaid
-stateDiagram-v2
-    [*] --> Attempt
-    Attempt --> [*]: discovery throws, capture rejects
-    Attempt --> Verify
-    Verify --> Attempt: reads, failed reads or inventory changed, attempts left
-    Verify --> Published: unchanged, repeated failures kept
-    Verify --> PublishedWithWarning: changed on the last attempt, restart warning
-    Published --> [*]
-    PublishedWithWarning --> [*]
-```
-
-## Server plugin instance
-
-Each factory run in `src/server.ts` holds:
+Each factory run in `src/v1/server.ts` holds:
 
 - `startup`: the shared capture promise for this project.
 - `firstConfig`: true until the first config hook, so option and capture warnings are toasted once per instance.
@@ -79,18 +99,16 @@ stateDiagram-v2
     Unwarned --> [*]: instance reload
 ```
 
-## Composition and expansion
+### Composition and skill output
 
 These have no state that outlives one call:
 
-- Composition (`src/runtime.ts`) gives each agent or command one outcome: composed, composed with warnings, native kept (an empty result with problems, or `expand` threw, for example at the size limit), or skipped (an agent that is disabled or whose prompt is blank or not a string, or a command whose template is not a string).
-- Include expansion (`src/include-core.ts`) tracks an include count, `limitReported` and the recursion stack for cycle checks. An escaped marker is written literally, a malformed one is left as written with a warning, a failing one expands to nothing with a warning, and exceeding `promptSize` throws an `IncludeError` that the caller turns into a fallback.
-- The skill output gate (`src/skill-body.ts`) is a chain of checks. Every exit except a successful expansion returns the native output, with a toast unless nothing needed doing. After the metadata check it takes one of two framing branches: when the host profile has a `builtinSkillDirectory` (Kilo's `builtin`) and the metadata `dir` equals it, the body must end at the closing tag; otherwise the body must end before the base-directory and sampled-file footer. A built-in output that does not match its framing exits with the unknown-framing notice, and the OpenCode profile never takes the built-in branch.
-- Discovery (`src/discovery.ts`) counts entries and, in lenient mode, leaves out entries that fail with `leaveOut`. `EntryLimitError` stops the walk and becomes one warning.
+- Config composition (`src/v1/runtime.ts`) gives each agent or command one outcome: composed, composed with warnings, native kept, or skipped (an agent that is disabled or whose prompt is blank or not a string, or a command whose template is not a string).
+- The skill output gate (`src/v1/skill-body.ts`) is a chain of checks. Every exit except a successful expansion returns the native output, with a toast unless nothing needed doing. After the metadata check it takes one of two framing branches: when the host profile has a `builtinSkillDirectory` (Kilo's `builtin`) and the metadata `dir` equals it, the body must end at the closing tag; otherwise the body must end before the base-directory and sampled-file footer. A built-in output that does not match its framing exits with the unknown-framing notice, and a profile without a `builtinSkillDirectory` never takes the built-in branch.
 
-## TUI dialog navigation
+### TUI dialog navigation
 
-`src/navigation.ts` keeps `frames`, `revision`, `replacing` and `visible`.
+`src/v1/navigation.ts` keeps `frames`, `revision`, `replacing` and `visible`.
 
 - `show` pushes a frame (a root frame resets first) and displays it. Displaying increments `revision` and replaces the host dialog with `replacing` set, so the host's close callback for the previous dialog is ignored.
 - When the host closes the current dialog (Escape, OK or Cancel), the top frame is popped and a microtask redisplays the parent, unless the route, client, directory or lifecycle changed or another dialog is open, in which case navigation resets.
@@ -110,9 +128,9 @@ stateDiagram-v2
     Detached --> Closed: user closes it
 ```
 
-## /view-prompts load
+### /view-prompts load
 
-`src/tui.ts` shows a "Loading prompts" alert and takes a checkpoint. A stale checkpoint (the alert was dismissed, the viewer reopened, or the route, client or directory changed) ends silently. A failed request or a throw shows a retry menu whose Retry loads again. Success shows the root menu, and navigation takes over.
+`src/v1/tui.ts` shows a "Loading prompts" alert and takes a checkpoint. A stale checkpoint (the alert was dismissed, the viewer reopened, or the route, client or directory changed) ends silently. A failed request or a throw shows a retry menu whose Retry loads again. Success shows the root menu, and navigation takes over.
 
 ```mermaid
 stateDiagram-v2
@@ -127,8 +145,109 @@ stateDiagram-v2
     RootMenu --> Idle: Escape at root
 ```
 
-## Persisted and lifecycle state
+### Persisted and lifecycle state
 
 - The `prompt-composer.showBuiltins` kv value is read once per open; toggling it writes kv and refreshes. A missing kv store reads as false.
 - The fixed menu and text viewer renderables go from created to focused on a 1 ms timer and are destroyed by the host or a lifecycle abort. The fixed menu then clears its focus timer and abort listener; the text viewer also removes its resize listener and keymap layer.
 - The TUI plugin registers the `/view-prompts` command and a `server.instance.disposed` watcher that closes an open viewer for the same directory, and unregisters both on dispose.
+
+## Generation 2 (OpenCode)
+
+OpenCode runs the server plugin's `setup` once per location and again whenever the plugin or one loaded before it changes, after calling the cleanup of the previous run. All state below lives in the closure of one `setup` in `src/v2/server.ts` (server part) or `src/v2/tui.ts` (TUI part); nothing is kept at module scope, so a new `setup` starts from nothing.
+
+The host rebuilds agents and skills by replaying every registered transform, in registration order, over a fresh base. Its own config transforms, which load agent and skill files, register after every plugin's `setup`. A transform must be synchronous and must not throw, because a throwing transform disables the plugin.
+
+### Snippet capture and refresh
+
+`snippets` and `captureProblem` hold the capture the transforms and the prompt hook expand from. `refreshSnippets` captures again ([capture attempts](#capture-attempts)) during `setup`, whenever a prompt is admitted and whenever the TUI part calls the `status` RPC method.
+
+- A capture whose digest equals the current one changes nothing.
+- A capture with a new digest replaces the current one, and both domains are reloaded so their transforms run with it.
+- A capture that rejects with no earlier capture leaves everything native and sets an error notice. One that rejects after an earlier capture keeps that capture and sets an error notice saying the last loaded snippets are still used. Either notice clears on the next capture that resolves.
+
+```mermaid
+stateDiagram-v2
+    [*] --> None: setup
+    None --> Current: capture resolves
+    None --> None: capture rejects, error notice, native text kept
+    Current --> Current: same digest, nothing rebuilt
+    Current --> Current: new digest, agents and skills reloaded
+    Current --> Kept: capture rejects, error notice, last snippets used
+    Kept --> Current: capture resolves
+    Kept --> Kept: capture rejects again
+    Current --> [*]: cleanup
+```
+
+### Transform placement
+
+Each domain (agent prompts, skills) keeps `registration`, the last `pass`, `moves` and `unplaced`. A pass composes every entry the earlier transforms loaded and records what it left in each (`applied`), what it could not expand (`incomplete`) and, if the editor itself failed, a `failure`; it never throws.
+
+`verifyPlacement` lists the domain and compares it with the last pass. An entry that holds an include marker and differs from what the pass left was changed by a later transform, so the transform is disposed and registered again, which puts it last. It runs for the `agent.updated`, `skill.updated` and `plugin.updated` events, at every prompt admission and at every `status` call.
+
+- Moves are limited to `PLACEMENT_ATTEMPTS` (3) per `PLACEMENT_WINDOW_MS` (10 seconds) for each domain, so two plugins that both insist on running last cannot keep rebuilding it. At the limit the transform stays where it is and a warning names the entries whose includes were not expanded.
+- A later check moves it again once the window has passed, and `plugin.updated` clears the window at once, since a changed plugin set re-registers the host's transforms.
+- A pass with a `failure` is not compared: the domain keeps its native text with an error notice until a later pass succeeds.
+- The transform is briefly absent between its disposal and its new registration, so a read in that interval sees native text.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Placed: setup registers the transform
+    Placed --> Placed: check finds nothing changed after the pass
+    Placed --> Moving: a later transform left or changed include markers
+    Moving --> Placed: registered again, last
+    Moving --> Unplaced: three moves within the window, warning
+    Unplaced --> Moving: window passed, or plugin.updated
+    Unplaced --> Placed: the later transform is gone
+    Placed --> Failed: the editor failed inside the pass, error notice
+    Failed --> Placed: a later pass succeeds
+    Placed --> [*]: cleanup
+```
+
+### Checks, notices and cleanup
+
+- `serialized` runs one check at a time, in the order requested: a refresh or a move finishes before the next check starts. A check that throws is logged and does not stop later ones. `ready` is false until `setup` has registered everything, and checks before that do nothing.
+- The standing notice is everything currently wrong: the capture problem, pass failures, incomplete includes, unplaced entries, capture warnings and ignored plugin options. `publish` logs it and sends it as the `notice` RPC event only when it differs from the last one published (`published`), and `status` returns it to a TUI that asks. A problem in a submitted prompt belongs to that prompt: it is logged and sent once and is not part of the standing notice.
+- When the RPC definition cannot be registered, `emit` stays unset and notices are only logged, with one warning saying so.
+- The event subscription is opened before the first capture. If it ends with an error, a warning is logged and checks continue at prompt admissions and `status` calls.
+- Cleanup aborts `stopping`: the subscription ends and queued checks do nothing. The host removes the transforms, hook and RPC registration with the plugin scope. A prompt hook still running is admitted with the snippets that loaded last.
+
+### Prompt admission
+
+The `prompt` session hook has no state of its own. It waits for a check with a refresh, then expands includes in the submitted text from the current capture. Text without markers, or any text while no capture exists, is admitted unchanged; a failing include is left out, and text that would be left empty keeps its native form, each with a one-time notice. The hook never rejects.
+
+### TUI notices
+
+`startTui` keeps the messages already shown in the `notices` memory store (`shown`), which survives a plugin hot reload and ends with the TUI.
+
+- `refresh` calls `status` at start, on every `server.connected` event and when the viewer opens, and shows each returned notice that is not in `shown`. A call that rejects shows nothing: the server part may still be starting, and it sends its standing notice as an event once it is ready.
+- A `notice` event for this TUI's location is always shown, so a problem that comes back is reported again; events for other locations are ignored.
+- Cleanup unsubscribes from both.
+
+### /view-prompts
+
+`open` in `src/v2/tui.ts` numbers each run in `opened`; a run that is no longer the latest, or whose plugin was cleaned up, stops at its next step (`left`). The host's dialog promises resolve without a value both when the user presses Escape and when another dialog replaces the plugin's, so after one the flow waits a turn and reads the host's input mode: outside the modal mode the user closed it (`back`), otherwise something replaced it (`left`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loading: /view-prompts, loading alert
+    Loading --> Loading: /view-prompts again, the earlier run stops
+    Loading --> Idle: alert dismissed
+    Loading --> RetryMenu: lists could not be read
+    Loading --> RootMenu: lists read
+    RetryMenu --> Loading: Retry
+    RetryMenu --> Idle: Escape or replaced
+    RootMenu --> List: Agents or Skills
+    List --> RootMenu: Escape
+    List --> List: hidden agents shown or hidden
+    List --> View: entry, or a part of an oversized entry
+    View --> List: Escape
+    RootMenu --> Idle: Escape
+    RootMenu --> Idle: replaced by another dialog
+    List --> Idle: replaced by another dialog
+    View --> Idle: replaced by another dialog
+```
+
+Loading first calls `status`, so the server part reads prompt files again; if it does not answer, the root menu says so and the lists show what the host loaded last. The `view-prompts` store (`showHidden`) is durable host storage: toggling it writes the store and redraws the list, and the next TUI starts with the stored value.
+
+The text viewer's renderables (`src/text-viewer.ts`) go from created to focused on a 1 ms timer and are destroyed by the host or by cleanup; destruction clears the focus timer, the resize listener and the paging keys. The paging keys are one keymap layer for the plugin's lifetime that is active only while a view's scroll box has focus.

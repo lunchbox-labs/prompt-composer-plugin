@@ -7,13 +7,13 @@ Share reusable text across native agents, commands and on-demand skills with exp
 | OpenCode | `@lunchbox-labs/opencode-prompt-composer` | [npm](https://www.npmjs.com/package/@lunchbox-labs/opencode-prompt-composer?activeTab=versions) |
 | Kilo CLI | `@lunchbox-labs/kilo-prompt-composer` | [npm](https://www.npmjs.com/package/@lunchbox-labs/kilo-prompt-composer?activeTab=versions) |
 
-Both packages behave the same way and are released together at one version. They differ only in the host's configuration directories, environment variables and product name.
+Both packages share include syntax, discovery rules and limits, and are released together at one version. OpenCode 2 and Kilo CLI have different plugin APIs, so where and when includes expand differs between them; [Usage](Usage#host-differences) lists the differences.
 
 ## User documentation
 
 - [Usage](Usage): installation, inline includes, the read-only prompt viewer and runnable examples.
 - [Discovery](Discovery): prompt directories, precedence and limits for each host.
-- [Migration](Migration): replace older prompt settings with native inline includes.
+- [Migration](Migration): move from OpenCode 1 to OpenCode 2, and replace older prompt settings with native inline includes.
 
 ## Developer documentation
 

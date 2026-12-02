@@ -14,10 +14,18 @@ These documents must be read explicitly; GitHub does not automatically inherit t
 
 This repository is an npm workspace with one lockfile and two published packages released together at one version:
 
-- `packages/core` (`@lunchbox-labs/prompt-composer-core`, private): discovery, include expansion, the server hooks, the prompt viewer and the host profiles in `src/host.ts`, with the unit tests. It is never published and has no runtime dependency on a host package.
+- `packages/core` (`@lunchbox-labs/prompt-composer-core`, private): discovery, include expansion, snippet capture, the host profiles in `src/host.ts` and one server and TUI adapter per plugin API generation, with the unit tests. It is never published and has no runtime dependency on a host package.
 - `packages/opencode` (`@lunchbox-labs/opencode-prompt-composer`) and `packages/kilo` (`@lunchbox-labs/kilo-prompt-composer`): thin adapters that pass their host profile to the core and ship their host's examples in `docs/examples/`. Their build bundles the core with tsdown (`tsdown.config.mjs` at the root), keeping every other import external, so they don't depend on it.
 
-Put host differences in the host profile as data rather than in branches. Root `tests/` holds the package, native, example, release and baseline tests, and `tests/hosts.ts` describes each host for them. Shared tooling and its configuration live at the root.
+OpenCode 2 and Kilo CLI speak different plugin APIs. The core's adapters are split by API generation, not by host: `src/v1` (config and tool hooks, which Kilo uses) and `src/v2` (transforms, session hooks and plugin RPC, which OpenCode 2 uses). Each exports `createServer` and `createTui`, and a host package's entries import the one for its host, so its bundle holds no other generation's adapter. Modules directly under `src` are shared by both generations and must compile against both hosts' types: the core's `tsconfig.json` checks them and `src/v2` against `@opencode/plugin`, and `src/v1/tsconfig.json` and `tests/v1/tsconfig.json` check them and `src/v1` against `@kilocode/plugin` with the Kilo package's nested `@opentui/*`. Keep typing honest: no casts between the hosts' plugin types.
+
+Put where a host reads configuration and how it names itself in the host profile as data rather than in branches; behaviour that follows from the plugin API belongs in that generation's adapter. Export paths (`.`, `./server`, `./includes`, `./tui`) are the same in both host packages.
+
+On generation 2 a transform must stay synchronous and must never throw (a throwing transform disables the plugin), the server part has no toast API and reports through `console` and the RPC definition in `src/v2/rpc.ts`, and nothing is kept at module scope. Command templates reach the plugin only as submitted prompts, so the `prompt` session hook expands every submitted prompt.
+
+Each host package's plugin API, `@opentui/*` and `solid-js` dev dependencies stay on the exact versions its supported host provides (`tests/opencode-baseline.test.mjs`, `tests/kilo-baseline.test.mjs`); change them only together with the supported range in `tests/opencode.json` or `tests/kilo.json`. The core lists both hosts' plugin packages; npm hoists OpenCode's `@opentui/*` and keeps Kilo's in `packages/kilo/node_modules`.
+
+Root `tests/` holds the package, native, example, release and baseline tests, and `tests/hosts.ts` describes each host for them, including its plugin API generation, which picks the package test's consumer and the native flow (`tests/native-v1.ts` or `tests/native-v2.ts`). Shared tooling and its configuration live at the root.
 
 ## Commands
 

@@ -1,23 +1,27 @@
 # Discovery
 
-Prompt Composer discovers `prompts/` under the host's configuration directories. It follows this order:
+Prompt Composer discovers `prompts/` under the host's configuration directories, in the order the host itself reads them. Later directories win collisions by relative filename, including nested names such as `review/findings.md`. Duplicate directory paths retain their first occurrence. Each package reads only its own host's directories and variables, so the Kilo package ignores `.opencode` and `OPENCODE_*`, and the OpenCode package ignores the Kilo ones.
 
-1. The global XDG config directory: `~/.config/opencode` for OpenCode, or `~/.config/kilo` for Kilo, unless `XDG_CONFIG_HOME` is absolute.
-2. Existing project config directories, starting at the opened directory and ascending through the worktree. Non-Git projects ascend to the filesystem root. OpenCode reads `.opencode`; Kilo reads `.kilocode` and then `.kilo` at each level.
-3. The same config directories under the home directory, when present.
-4. The custom config directory variable, when set.
+## OpenCode
 
-| | OpenCode | Kilo CLI |
-| --- | --- | --- |
-| Global directory | `opencode` | `kilo` |
-| Project and home directories | `.opencode` | `.kilocode`, then `.kilo` |
-| Custom config directory | `OPENCODE_CONFIG_DIR` | `KILO_CONFIG_DIR` |
-| Disable project discovery | `OPENCODE_DISABLE_PROJECT_CONFIG` | `KILO_DISABLE_PROJECT_CONFIG` |
-| Home override used by host tests | `OPENCODE_TEST_HOME` | `KILO_TEST_HOME` |
+1. The global config directory: `~/.config/opencode`, or `opencode` under an absolute `XDG_CONFIG_HOME`. When `OPENCODE_CONFIG_DIR` is set, that directory is read in its place.
+2. Every `.opencode` directory from the filesystem root down to the opened directory, so the one nearest the opened directory wins. The search does not stop at the Git worktree.
+3. The managed configuration directory: `/etc/opencode` on Linux, `/Library/Application Support/opencode` on macOS and `%ProgramData%\opencode` on Windows.
 
-Duplicate directory paths retain their first occurrence. Later files win collisions by relative filename, including nested names such as `review/findings.md`. A worktree-root config directory can override a descendant's; at each Kilo level `.kilo` overrides `.kilocode`. Home and custom config directories follow project directories. Setting the disable variable to `true` or `1` disables project discovery while retaining the other roots. Each package reads only its own host's directories and variables, so the Kilo package ignores `.opencode` and `OPENCODE_*`, and the OpenCode package ignores the Kilo ones.
+Setting `OPENCODE_CONFIG_PROJECT_DISABLE` to `true` or `1` skips the project directories and keeps the others. The older `OPENCODE_DISABLE_PROJECT_CONFIG` is read only when the first variable is unset. `~/.opencode` is read only as an ancestor of the opened directory. OpenCode's experimental per-project overlay directory is not read.
 
-This mirrors the host's agent/command directory order. It does not scan `.agents`, `.claude`, remote skill URLs or arbitrary skill paths for snippets. The host discovers native component definitions; Prompt Composer discovers only prompt snippets. The plugin ignores obsolete `prompt-composer.jsonc` files.
+## Kilo CLI
+
+1. The global config directory: `~/.config/kilo`, or `kilo` under an absolute `XDG_CONFIG_HOME`.
+2. Existing project config directories, starting at the opened directory and ascending through the worktree. Non-Git projects ascend to the filesystem root. Kilo reads `.kilocode` and then `.kilo` at each level.
+3. `.kilocode` and `.kilo` under the home directory, when present.
+4. The directory in `KILO_CONFIG_DIR`, when set.
+
+A worktree-root config directory can override a descendant's, and at each level `.kilo` overrides `.kilocode`. Setting `KILO_DISABLE_PROJECT_CONFIG` to `true` or `1` disables project discovery while retaining the other roots.
+
+## What is not discovered
+
+Prompt Composer does not scan `.agents`, `.claude`, remote skill URLs or arbitrary skill paths for snippets. The host discovers native component definitions; Prompt Composer discovers only prompt snippets. The plugin ignores obsolete `prompt-composer.jsonc` files.
 
 ## References
 
