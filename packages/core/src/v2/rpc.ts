@@ -8,11 +8,11 @@ export interface PublishedNotice {
   message: string;
 }
 
-/** The latest submitted prompt whose includes had a problem. */
 /** Names the escape syntax wherever a submitted prompt's problems are shown. */
 export const ESCAPE_HINT =
   "Write \\{{include:...}} to send a marker as written.";
 
+/** The latest submitted prompt whose includes had a problem. */
 export interface PromptProblems {
   /** When the prompt was submitted, in milliseconds since the epoch. */
   at: number;

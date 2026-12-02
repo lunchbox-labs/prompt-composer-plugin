@@ -375,7 +375,7 @@ async function startComposer(
             ? [PLACEMENT_MOVES, `${PLACEMENT_CONTEST_MS / 60_000} minutes`]
             : [PLACEMENT_ATTEMPTS, `${PLACEMENT_WINDOW_MS / 1000} seconds`];
         add(
-          `Includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}, because ${domain.label} keep changing after Prompt Composer has expanded them. It tried to move behind the change ${moves} times in ${span} and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in \`plugins\`.`,
+          `Includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}, because ${domain.label} keep changing after Prompt Composer has expanded them. It tried to move behind the change ${moves} times in ${span} and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in \`plugins\`, or load it from a \`plugins/\` directory such as \`.opencode/plugins/\`, which OpenCode activates before every listed plugin.`,
         );
       }
     }

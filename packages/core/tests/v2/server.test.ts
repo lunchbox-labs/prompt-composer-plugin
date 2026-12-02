@@ -475,7 +475,7 @@ test("a transform that keeps being overtaken stops moving, reports it and moves 
     {
       variant: "warning",
       message:
-        'Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change 3 times in 10 seconds and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in `plugins`.',
+        'Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change 3 times in 10 seconds and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in `plugins`, or load it from a `plugins/` directory such as `.opencode/plugins/`, which OpenCode activates before every listed plugin.',
     },
   ]);
   assert.deepEqual(f.host.notices, notices);
@@ -810,7 +810,7 @@ test("a contest that outlasts the short window stops for the longer one and then
   }
   const held = {
     variant: "warning",
-    message: `Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change ${PLACEMENT_MOVES} times in 5 minutes and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in \`plugins\`.`,
+    message: `Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change ${PLACEMENT_MOVES} times in 5 minutes and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in \`plugins\`, or load it from a \`plugins/\` directory such as \`.opencode/plugins/\`, which OpenCode activates before every listed plugin.`,
   };
   assert.deepEqual((await f.host.status()).notices, [held]);
 
@@ -884,7 +884,7 @@ test("a move that keeps failing until the limit is not announced as tried again"
     {
       variant: "warning",
       message:
-        'Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The transform was not registered. Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change 3 times in 10 seconds and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in `plugins`.',
+        'Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The transform was not registered. Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change 3 times in 10 seconds and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in `plugins`, or load it from a `plugins/` directory such as `.opencode/plugins/`, which OpenCode activates before every listed plugin.',
     },
   ]);
 
