@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -185,67 +186,77 @@ test("the status method reads prompt files again before answering", async (t) =>
   assert.equal(f.host.systems().review, "Second");
 });
 
+/**
+ * Makes looking up the project's config directory fail while `denied` is
+ * set, as a directory the process may not inspect does on every platform.
+ */
+function denyProjectLookup(t: TestContext, project: string) {
+  const directory = join(project, ".opencode");
+  const lstat = fs.lstat;
+  const lookup = { denied: true };
+  t.mock.method(fs, "lstat", async (...args: Parameters<typeof lstat>) => {
+    if (lookup.denied && args[0] === directory) {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    }
+    return lstat(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return lookup;
+}
+
 test("prompt files that cannot be read leave native text until a later prompt reads them", async (t) => {
   const f = await fixture(t);
-  // A regular file where an ancestor directory should be makes discovery fail.
-  const blocked = join(f.root, "blocked");
-  await writeFile(blocked, "");
-  const host = fakeServer({ directory: join(blocked, "project") });
-  const cleanup = await createServer(opencode, {
-    environment: { XDG_CONFIG_HOME: join(f.root, "config") },
-  }).setup(host.context);
-  t.after(() => (typeof cleanup === "function" ? cleanup() : undefined));
-  host.agents.add((editor) => {
-    editor.update("review", (agent) => {
-      agent.system = "Review. {{include:body.md}}";
-    });
-  });
-  const { notices } = await host.status();
+  await f.snippet("body.md", "Evidence");
+  const lookup = denyProjectLookup(t, f.project);
+  await f.start();
+  f.loadAgent("review", "Review. {{include:body.md}}");
+  const { notices } = await f.host.status();
   assert.equal(notices.length, 1);
   assert.equal(notices[0].variant, "error");
   assert.match(
     notices[0].message,
     /^Prompt files could not be read, so no includes were expanded; agents, commands and skills keep their native text\. .* Prompt files are read again when the next prompt is submitted\.$/,
   );
-  assert.equal(host.systems().review, "Review. {{include:body.md}}");
-  assert.equal(await host.prompt("{{include:body.md}}"), "{{include:body.md}}");
-  assert.deepEqual(host.notices, notices);
-
-  await rm(blocked);
-  await mkdir(join(blocked, "project", ".opencode", "prompts"), {
-    recursive: true,
-  });
-  await writeFile(
-    join(blocked, "project", ".opencode", "prompts", "body.md"),
-    "Evidence",
+  assert.equal(f.host.systems().review, "Review. {{include:body.md}}");
+  assert.equal(
+    await f.host.prompt("{{include:body.md}}"),
+    "{{include:body.md}}",
   );
-  assert.equal(await host.prompt("{{include:body.md}}"), "Evidence");
-  assert.equal(host.systems().review, "Review. Evidence");
-  assert.deepEqual((await host.status()).notices, []);
+  assert.deepEqual(f.host.notices, notices);
+
+  lookup.denied = false;
+  assert.equal(await f.host.prompt("{{include:body.md}}"), "Evidence");
+  assert.equal(f.host.systems().review, "Review. Evidence");
+  assert.deepEqual((await f.host.status()).notices, []);
 });
 
 test("a failed re-read keeps the snippets that loaded last and reports it", async (t) => {
   const f = await fixture(t);
   await f.snippet("body.md", "Evidence");
+  const lookup = denyProjectLookup(t, f.project);
+  lookup.denied = false;
   await f.start();
   f.loadAgent("review", "{{include:body.md}}");
   await until(() => f.host.systems().review === "Evidence", "composed");
-  const work = join(f.root, "work");
-  await rename(work, join(f.root, "moved"));
-  await writeFile(work, "");
+  await f.snippet("body.md", "Newer");
+  lookup.denied = true;
   assert.equal(await f.host.prompt("{{include:body.md}}"), "Evidence");
   assert.equal(f.host.systems().review, "Evidence");
   const { notices } = await f.host.status();
+  assert.equal(notices.length, 1);
   assert.equal(notices[0].variant, "error");
   assert.match(
     notices[0].message,
     /^Prompt files could not be read again, so the snippets that loaded last are still used\./,
   );
 
-  await rm(work);
-  await rename(join(f.root, "moved"), work);
-  await f.snippet("body.md", "Newer");
+  lookup.denied = false;
   assert.equal(await f.host.prompt("{{include:body.md}}"), "Newer");
+  assert.equal(f.host.systems().review, "Newer");
   assert.deepEqual((await f.host.status()).notices, []);
 });
 

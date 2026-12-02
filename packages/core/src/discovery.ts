@@ -153,7 +153,10 @@ export function systemDirectory(
     return system.darwin;
   }
   if (platform === "win32") {
-    const programData = environment.ProgramData;
+    // Windows variable names ignore case, but a copied environment does not.
+    const programData = Object.entries(environment).find(
+      ([name]) => name.toLowerCase() === "programdata",
+    )?.[1];
     return win32.join(
       programData === undefined || programData === ""
         ? "C:\\ProgramData"

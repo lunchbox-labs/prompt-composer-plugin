@@ -86,7 +86,7 @@ test("mirrors pinned host root order and later relative-path overrides", async (
 
 test("project disable flag keeps global, home and custom discovery", async (t) => {
   const f = await fixture(t);
-  // OpenCode 1.19.x's Flag.truthy accepts case-insensitive "true" and "1".
+  // Hosts accept case-insensitive "true" and "1".
   for (const value of ["1", "true", "TRUE", "True"]) {
     const result = await discoverPrompts(
       { directory: f.nested, worktree: f.project, host: worktreeHost },
@@ -826,6 +826,11 @@ test("the managed directory follows the platform and is absent for hosts without
     "D:\\Data\\opencode",
   );
   assert.equal(
+    systemDirectory(opencode, { PROGRAMDATA: "D:\\Data" }, "win32"),
+    "D:\\Data\\opencode",
+    "a shell that uppercases variable names still names the directory",
+  );
+  assert.equal(
     systemDirectory(opencode, {}, "win32"),
     "C:\\ProgramData\\opencode",
   );
@@ -838,14 +843,16 @@ test("prompts in the managed directory replace every other directory's", async (
   const managed = join(f.root, "managed");
   await mkdir(join(managed, "prompts"), { recursive: true });
   await writeFile(join(managed, "prompts/evidence.md"), "managed");
+  // On Windows the profile names a directory under %ProgramData%.
   const host = {
     ...opencode,
-    systemDirectory: { darwin: managed, linux: managed, windows: managed },
+    systemDirectory: { darwin: managed, linux: managed, windows: "managed" },
   };
   const result = await discoverPrompts(
     { directory: f.nested, worktree: f.project, host },
-    f.env,
+    { ...f.env, ProgramData: f.root },
   );
+  assert.equal(result.directories.at(-1), managed);
   assert.equal(
     result.files.get("evidence.md")?.path,
     join(managed, "prompts/evidence.md"),
