@@ -1,7 +1,7 @@
 {
   "name": "@lunchbox-labs/prompt-composer-core",
   "private": true,
-  "version": "0.3.2",
+  "version": "1.0.0",
   "description": "Internal source shared by the OpenCode and Kilo CLI Prompt Composer packages",
   "license": "MIT",
   "type": "module",
