@@ -129,13 +129,21 @@ test(
       "bin",
       process.platform === "win32" ? `${host.binary}.exe` : host.binary,
     );
-    const actual = (
+    const reported = (
       await execute(binary, ["--version"], {
         env,
         timeout: 30_000,
         signal: t.signal,
       })
     ).stdout.trim();
+    // OpenCode 2 prints its name before the version, as in "opencode v2.4.3".
+    const actual = /^opencode v(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)$/.exec(
+      reported,
+    )?.[1];
+    assert.ok(
+      actual !== undefined,
+      `${product} --version printed no version: ${JSON.stringify(reported)}`,
+    );
     verifyNativeVersion(product, version, range, actual);
 
     const packed = await execute(
