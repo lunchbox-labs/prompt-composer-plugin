@@ -14,7 +14,7 @@ assert.ok(npm !== undefined, "Run resolver tests through npm");
 const lanes = [
   {
     product: "OpenCode",
-    cliPackage: "opencode-ai",
+    cliPackage: "@opencode/cli",
     major: 1,
     minor: 19,
   },

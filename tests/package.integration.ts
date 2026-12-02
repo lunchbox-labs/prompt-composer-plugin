@@ -13,7 +13,7 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { corePackage, hosts } from "./hosts.ts";
+import { type TestHost, corePackage, hosts } from "./hosts.ts";
 
 const dependencyFields = [
   "dependencies",
@@ -53,6 +53,122 @@ async function filesUnder(directory: string): Promise<string[]> {
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name));
 }
+
+const testModule = (path: string) =>
+  JSON.stringify(pathToFileURL(resolve(path)).href);
+
+/** A script that drives the installed package as its host's plugin API would. */
+const consumers: Record<TestHost["pluginApi"], (host: TestHost) => string> = {
+  1: ({ packageName, projectDirectory }) =>
+    `import assert from 'node:assert/strict';
+import { dialogView, fixedMenuApi } from ${testModule("packages/core/tests/v1/fixed-menu-harness.ts")};
+import plugin from '${packageName}';
+import server from '${packageName}/server';
+import * as includes from '${packageName}/includes';
+import tui from '${packageName}/tui';
+assert.equal(server, plugin);
+assert.equal(plugin.id, 'prompt-composer');
+assert.equal(tui.id, 'prompt-composer');
+assert.deepEqual(Object.keys(includes).sort(), ['MAX_INCLUDES', 'MAX_INCLUDE_DEPTH', 'MAX_PROMPT_BYTES', 'MAX_SNIPPET_BYTES', 'expandIncludes']);
+assert.equal(await includes.expandIncludes('Use {{include:rules.md}}.', new Map([['rules.md', { path: process.argv[2] + '/${projectDirectory}/prompts/rules.md', root: process.argv[2] + '/${projectDirectory}/prompts', relativePath: 'rules.md' }]])), 'Use Packed rules.');
+for (const name of ['editor', 'settings', 'schema.json']) {
+  await assert.rejects(import('${packageName}/' + name), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+}
+const hooks = await plugin.server({ directory: process.argv[2], worktree: process.argv[2] });
+const config = { agent: { review: { prompt: '{{include:rules.md}}' } }, command: { check: { template: '{{include:rules.md}} $ARGUMENTS $1 !touch', subtask: true } } };
+await hooks.config(config);
+assert.equal(config.agent.review.prompt, 'Packed rules');
+assert.equal(config.command.check.template, 'Packed rules $ARGUMENTS $1 !touch');
+assert.equal(config.command.check.subtask, true);
+const before = structuredClone(config);
+let current;
+let open;
+let reads = 0;
+const commands = [];
+const render = (view) => { current = view; };
+await tui.tui({
+  ...fixedMenuApi,
+  event: { on() { return () => {}; } },
+  state: { path: { directory: '/remote/project', worktree: '/remote/project' } },
+  route: { current: { name: 'home' } },
+  lifecycle: { signal: new AbortController().signal, onDispose() {} },
+  keymap: { registerLayer(layer) { if (layer.commands) { commands.push(...layer.commands); open = layer.commands[0].run; } return () => {}; } },
+  client: { app: { async agents() { return { data: [] }; } }, config: { async get(input) { assert.equal(input.directory, '/remote/project'); reads++; return { data: config }; } } },
+  ui: { DialogSelect: render, DialogAlert: render, dialog: { replace(next) { const view = dialogView(next()); if (view) current = view; }, setSize() {}, get open() { return current !== undefined; } } },
+}, undefined, {});
+assert.deepEqual(commands.map(({ name, slashName }) => ({ name, slashName })), [{ name: 'prompt-composer.view-prompts', slashName: 'view-prompts' }]);
+const choose = (value) => { const item = current.options.find((item) => item.value === value); assert.ok(item); current.onSelect(item); };
+for (const [category, value, expected] of [
+  ['agents', 'agent:review', config.agent.review.prompt],
+  ['commands', 'command:check', config.command.check.template],
+]) {
+  await open();
+  assert.equal(current.title, 'View prompts');
+  assert.deepEqual(current.options.map((item) => item.value), ['agents', 'commands']);
+  choose(category);
+  choose(value);
+  assert.equal(current.message, expected);
+}
+assert.equal(reads, 2);
+assert.deepEqual(config, before);
+`,
+  2: ({ packageName, projectDirectory }) =>
+    `import assert from 'node:assert/strict';
+import { fakeServer, until } from ${testModule("packages/core/tests/v2/fake-server.ts")};
+import { fakeTui } from ${testModule("packages/core/tests/v2/fake-tui.ts")};
+import plugin from '${packageName}';
+import server from '${packageName}/server';
+import * as includes from '${packageName}/includes';
+import tui from '${packageName}/tui';
+assert.equal(server, plugin);
+assert.equal(plugin.id, 'prompt-composer');
+assert.equal(tui.id, 'prompt-composer');
+assert.deepEqual(Object.keys(includes).sort(), ['MAX_INCLUDES', 'MAX_INCLUDE_DEPTH', 'MAX_PROMPT_BYTES', 'MAX_SNIPPET_BYTES', 'expandIncludes']);
+assert.equal(await includes.expandIncludes('Use {{include:rules.md}}.', new Map([['rules.md', { path: process.argv[2] + '/${projectDirectory}/prompts/rules.md', root: process.argv[2] + '/${projectDirectory}/prompts', relativePath: 'rules.md' }]])), 'Use Packed rules.');
+for (const name of ['editor', 'settings', 'rpc', 'schema.json']) {
+  await assert.rejects(import('${packageName}/' + name), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+}
+const host = fakeServer({ directory: process.argv[2] });
+const stopServer = await plugin.setup(host.context);
+host.agents.add((editor) => { editor.update('review', (agent) => { agent.system = '{{include:rules.md}}'; }); });
+host.skills.add((editor) => { editor.add({ id: 'check', name: 'check', content: 'Skill {{include:rules.md}}' }); });
+await until(() => host.systems().review === 'Packed rules', 'the agent is composed');
+await until(() => host.contents().check === 'Skill Packed rules', 'the skill is composed');
+assert.equal(await host.prompt('{{include:rules.md}} $ARGUMENTS $1'), 'Packed rules $ARGUMENTS $1');
+assert.deepEqual(await host.status(), { notices: [] });
+assert.deepEqual(host.notices, []);
+stopServer();
+const ui = fakeTui({ directory: '/remote/project' });
+ui.state.agents = [{ id: 'review', system: 'Packed rules' }];
+ui.state.skills = [{ id: 'check', name: 'check', content: 'Skill Packed rules' }];
+const stopTui = await tui.setup(ui.context);
+const command = ui.command('prompt-composer.view-prompts');
+assert.deepEqual(command.slash, { name: 'view-prompts' });
+const shows = (title) => until(() => ui.dialog()?.title === title, title + ' is shown');
+for (const [section, list, entry, expected] of [
+  ['Agents', 'Loaded agent prompts', 'Agent: review', 'Packed rules'],
+  ['Skills', 'Loaded skills', 'Skill: check', 'Skill Packed rules'],
+]) {
+  command.run();
+  await shows('View prompts');
+  assert.deepEqual(ui.titles(), ['Agents', 'Skills']);
+  ui.pick(section);
+  await shows(list);
+  ui.pick(entry);
+  await shows(entry);
+  assert.equal(ui.dialog().text, expected);
+  ui.escape();
+  await shows(list);
+  ui.escape();
+  await shows('View prompts');
+  ui.escape();
+  await until(() => ui.dialog() === undefined, 'the viewer closed');
+}
+assert.deepEqual(ui.state.statusCalls.at(-1), { input: {}, request: { location: { directory: '/remote/project' } } });
+assert.deepEqual(ui.toasts, []);
+stopTui();
+`,
+};
 
 for (const host of Object.values(hosts)) {
   const { packageName, projectDirectory } = host;
@@ -173,61 +289,12 @@ for (const host of Object.values(hosts)) {
       );
       await writeFile(
         join(root, "consumer.mjs"),
-        `import assert from 'node:assert/strict';
-import { dialogView, fixedMenuApi } from ${JSON.stringify(pathToFileURL(resolve("packages/core/tests/fixed-menu-harness.ts")).href)};
-import plugin from '${packageName}';
-import server from '${packageName}/server';
-import * as includes from '${packageName}/includes';
-import tui from '${packageName}/tui';
-assert.equal(server, plugin);
-assert.equal(plugin.id, 'prompt-composer');
-assert.equal(tui.id, 'prompt-composer');
-assert.deepEqual(Object.keys(includes).sort(), ['MAX_INCLUDES', 'MAX_INCLUDE_DEPTH', 'MAX_PROMPT_BYTES', 'MAX_SNIPPET_BYTES', 'expandIncludes']);
-assert.equal(await includes.expandIncludes('Use {{include:rules.md}}.', new Map([['rules.md', { path: process.argv[2] + '/${projectDirectory}/prompts/rules.md', root: process.argv[2] + '/${projectDirectory}/prompts', relativePath: 'rules.md' }]])), 'Use Packed rules.');
-for (const name of ['editor', 'settings', 'schema.json']) {
-  await assert.rejects(import('${packageName}/' + name), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
-}
-const hooks = await plugin.server({ directory: process.argv[2], worktree: process.argv[2] });
-const config = { agent: { review: { prompt: '{{include:rules.md}}' } }, command: { check: { template: '{{include:rules.md}} $ARGUMENTS $1 !touch', subtask: true } } };
-await hooks.config(config);
-assert.equal(config.agent.review.prompt, 'Packed rules');
-assert.equal(config.command.check.template, 'Packed rules $ARGUMENTS $1 !touch');
-assert.equal(config.command.check.subtask, true);
-const before = structuredClone(config);
-let current;
-let open;
-let reads = 0;
-const commands = [];
-const render = (view) => { current = view; };
-await tui.tui({
-  ...fixedMenuApi,
-  event: { on() { return () => {}; } },
-  state: { path: { directory: '/remote/project', worktree: '/remote/project' } },
-  route: { current: { name: 'home' } },
-  lifecycle: { signal: new AbortController().signal, onDispose() {} },
-  keymap: { registerLayer(layer) { if (layer.commands) { commands.push(...layer.commands); open = layer.commands[0].run; } return () => {}; } },
-  client: { app: { async agents() { return { data: [] }; } }, config: { async get(input) { assert.equal(input.directory, '/remote/project'); reads++; return { data: config }; } } },
-  ui: { DialogSelect: render, DialogAlert: render, dialog: { replace(next) { const view = dialogView(next()); if (view) current = view; }, setSize() {}, get open() { return current !== undefined; } } },
-}, undefined, {});
-assert.deepEqual(commands.map(({ name, slashName }) => ({ name, slashName })), [{ name: 'prompt-composer.view-prompts', slashName: 'view-prompts' }]);
-const choose = (value) => { const item = current.options.find((item) => item.value === value); assert.ok(item); current.onSelect(item); };
-for (const [category, value, expected] of [
-  ['agents', 'agent:review', config.agent.review.prompt],
-  ['commands', 'command:check', config.command.check.template],
-]) {
-  await open();
-  assert.equal(current.title, 'View prompts');
-  assert.deepEqual(current.options.map((item) => item.value), ['agents', 'commands']);
-  choose(category);
-  choose(value);
-  assert.equal(current.message, expected);
-}
-assert.equal(reads, 2);
-assert.deepEqual(config, before);
-`,
+        consumers[host.pluginApi](host),
       );
       await execute(process.execPath, [join(root, "consumer.mjs"), project], {
         cwd: root,
+        // Keep discovery away from the developer's own global prompts.
+        env: { ...process.env, XDG_CONFIG_HOME: join(root, "config") },
         timeout: 60_000,
         signal: t.signal,
       });
@@ -313,11 +380,28 @@ console.log(id, same.id, tuiId, limit);
         // Rolldown starts each inlined module with a comment naming it.
         for (const [, path] of text.matchAll(/^\/\/ (\S+\.ts)\r?$/gm)) {
           const source = path.replaceAll("\\", "/");
-          assert.match(source, /^(?:\.\.\/core\/)?src\/[\w-]+\.ts$/, file);
+          assert.match(
+            source,
+            /^(?:\.\.\/core\/src\/(?:v[12]\/)?|src\/)[\w-]+\.ts$/,
+            file,
+          );
           inlined.set(source, [...(inlined.get(source) ?? []), file]);
         }
       }
-      assert.ok(inlined.has("../core/src/startup-snippets.ts"));
+      // The package holds the adapters for its host's plugin API generation
+      // and none of the other generation's.
+      const adapters = (generation: number) =>
+        [...inlined.keys()].filter((source) =>
+          source.startsWith(`../core/src/v${generation}/`),
+        );
+      for (const entry of ["server", "tui"]) {
+        assert.ok(
+          inlined.has(`../core/src/v${host.pluginApi}/${entry}.ts`),
+          entry,
+        );
+      }
+      assert.deepEqual(adapters(host.pluginApi === 1 ? 2 : 1), []);
+      assert.ok(inlined.has("../core/src/snippets.ts"));
       const engine = inlined.get("../core/src/include-core.ts")?.[0];
       assert.ok(engine !== undefined);
       assert.ok(

@@ -9,6 +9,7 @@ import {
   relative,
   resolve,
   sep,
+  win32,
 } from "node:path";
 import { mapBounded } from "./bounded.ts";
 import { SettingsError } from "./errors.ts";
@@ -16,6 +17,7 @@ import type { Host } from "./host.ts";
 
 export interface DiscoveryContext {
   directory: string;
+  /** Where the project walk stops, for hosts that search up to the worktree. */
   worktree: string;
   /** The host whose config directories hold the prompts. */
   host: Host;
@@ -96,9 +98,10 @@ export function projectDiscoveryEnabled(
   host: Host,
   environment: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return !["true", "1"].includes(
-    environment[host.env.disableProjectConfig]?.toLowerCase() ?? "",
-  );
+  const decisive = host.env.disableProjectConfig
+    .map((name) => environment[name])
+    .find((value) => value !== undefined);
+  return !["true", "1"].includes(decisive?.toLowerCase() ?? "");
 }
 
 /** The host's home directory, as its config paths use it. */
@@ -128,19 +131,63 @@ export function configHome(
     : join(homedir(), ".config");
 }
 
-/** Mirrors the host's ConfigPaths.directories; environment is injectable for isolated tests. */
+function customConfigDirectory(
+  host: Host,
+  environment: NodeJS.ProcessEnv,
+): string | undefined {
+  const custom = environment[host.env.configDirectory];
+  return custom === undefined || custom === "" ? undefined : resolve(custom);
+}
+
+/** The host's managed configuration directory on this platform, if it reads one. */
+export function systemDirectory(
+  host: Host,
+  environment: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const system = host.systemDirectory;
+  if (system === undefined) {
+    return undefined;
+  }
+  if (platform === "darwin") {
+    return system.darwin;
+  }
+  if (platform === "win32") {
+    const programData = environment.ProgramData;
+    return win32.join(
+      programData === undefined || programData === ""
+        ? "C:\\ProgramData"
+        : programData,
+      system.windows,
+    );
+  }
+  return system.linux;
+}
+
+/**
+ * The directories the host reads configuration from, lowest priority first;
+ * a later directory's prompts replace an earlier one's. Environment and
+ * platform are injectable for isolated tests.
+ */
 export async function discoveryDirectories(
   context: DiscoveryContext,
   environment: NodeJS.ProcessEnv = process.env,
   pathExists: (path: string) => Promise<boolean> = exists,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<string[]> {
   const { host } = context;
-  const global = join(configHome(host, environment), host.globalDirectory);
+  const custom = customConfigDirectory(host, environment);
+  const global =
+    host.customConfigDirectory === "replaces-global" && custom !== undefined
+      ? custom
+      : join(configHome(host, environment), host.globalDirectory);
   const ancestors: string[] = [];
   let limited = false;
   if (projectDiscoveryEnabled(host, environment)) {
     const stop =
-      context.worktree === "/" ? undefined : resolve(context.worktree);
+      host.projectSearch === "filesystem-root" || context.worktree === "/"
+        ? undefined
+        : resolve(context.worktree);
     for (
       let current = resolve(context.directory), count = 0;
       ;
@@ -171,17 +218,26 @@ export async function discoveryDirectories(
       "Prompt discovery exceeds the ancestor-directory limit.",
     );
   }
+  const projects = ancestors.filter((_, index) => present[index]);
   const directories = [
     global,
-    ...ancestors.filter((_, index) => present[index]),
+    // The walk lists the nearest directory first.
+    ...(host.projectPrecedence === "nearest"
+      ? projects.toReversed()
+      : projects),
   ];
   directories.push(
     ...homes.filter((_, index) => present[ancestors.length + index]),
   );
-  const custom = environment[host.env.configDirectory];
-  if (custom !== undefined && custom !== "") {
-    directories.push(resolve(custom));
+  if (host.customConfigDirectory === "additional" && custom !== undefined) {
+    directories.push(custom);
   }
+  const system = systemDirectory(host, environment, platform);
+  if (system !== undefined) {
+    directories.push(system);
+  }
+  // A directory reached twice keeps its first, lower place, as a host that
+  // skips project directories resolving to its global ones does.
   return [...new Set(directories)];
 }
 

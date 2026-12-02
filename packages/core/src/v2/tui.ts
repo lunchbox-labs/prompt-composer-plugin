@@ -1,0 +1,410 @@
+import type { Plugin } from "@opencode/plugin/tui";
+import type { ScrollBoxRenderable } from "@opentui/core";
+import { errorMessage } from "../errors.ts";
+import type { Host } from "../host.ts";
+import { previewParts } from "../preview.ts";
+import { type ViewerKey, createTextViewer } from "../text-viewer.ts";
+import {
+  type PublishedNotice,
+  promptComposerRpc,
+  publishedNotices,
+} from "./rpc.ts";
+
+type Context = Plugin.Context;
+type DialogElement = ReturnType<Parameters<Context["ui"]["dialog"]["show"]>[0]>;
+type SelectOptions = Parameters<Context["ui"]["dialog"]["select"]>[0];
+
+/** The input mode the host is in while any dialog is open. */
+const MODAL_MODE = "modal";
+const PAGING_KEYS = ["pageup", "pagedown", "home", "end"];
+const hiddenToggle = "\u0000hidden";
+const placeholder = "\u0000placeholder";
+const MAX_TOAST_LENGTH = 600;
+
+interface Entry {
+  title: string;
+  value: string;
+  text: string;
+  hidden: boolean;
+}
+
+/**
+ * How a menu or view ended: with a choice, with Escape (`back`), or because
+ * something else took the dialog or the viewer was opened again (`left`).
+ */
+type Outcome = { value: string } | "back" | "left";
+
+const nextTurn = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
+  const stopping = new AbortController();
+  const { dialog, toast } = context.ui;
+  const rpc = context.client.rpc(promptComposerRpc);
+  const here = () => context.location ?? context.data.location.default();
+  const [preferences, setPreferences] = context.storage.store("view-prompts", {
+    initial: { showHidden: false },
+  });
+  const [notices, setNotices] = context.storage.memory("notices", {
+    initial: { shown: [] as string[] },
+  });
+
+  const show = (notice: PublishedNotice) => {
+    setNotices((draft) => {
+      draft.shown.push(notice.message);
+    });
+    toast.show({
+      title: "Prompt Composer",
+      message:
+        notice.message.length > MAX_TOAST_LENGTH
+          ? `${notice.message.slice(0, MAX_TOAST_LENGTH - 1)}…`
+          : notice.message,
+      variant: notice.variant,
+    });
+  };
+  /**
+   * Asks the server part to read prompt files again and shows what it
+   * reports, once per TUI. Rejects when the server part does not answer.
+   */
+  const refresh = async (): Promise<void> => {
+    const status: unknown = await rpc.status(
+      {},
+      { location: { directory: here().directory } },
+    );
+    for (const notice of publishedNotices(status)) {
+      if (!notices.shown.includes(notice.message)) {
+        show(notice);
+      }
+    }
+  };
+  const stopNotices = rpc.events.on("notice", (event) => {
+    // Events arrive from every location the server has open.
+    if (event.location.directory !== here().directory) {
+      return;
+    }
+    for (const notice of publishedNotices(event.data)) {
+      show(notice);
+    }
+  });
+  // A TUI that starts or reconnects later missed what was sent before.
+  const stopReconnects = context.data.on("server.connected", () => {
+    refresh().catch(() => undefined);
+  });
+  refresh().catch(() => undefined);
+
+  let paging:
+    { scroll: ScrollBoxRenderable; keys: readonly ViewerKey[] } | undefined;
+  // One layer for every view: a layer lasts until the plugin unloads.
+  context.keymap.layer(() => ({
+    mode: MODAL_MODE,
+    target: () => paging?.scroll,
+    commands: PAGING_KEYS.map((key) => ({
+      bind: key,
+      run: () => {
+        const bound = paging?.keys.find((entry) => entry.key === key);
+        if (bound === undefined) {
+          return false;
+        }
+        bound.run();
+        return undefined;
+      },
+    })),
+  }));
+  const viewer = await createTextViewer({
+    renderer: context.renderer,
+    colors: () => {
+      const theme = context.theme.surface("dialog");
+      return {
+        text: theme.text.base,
+        muted: theme.text.muted,
+        scrollTrack: theme.background.raised.base,
+        scrollThumb: theme.scrollbar.base,
+      };
+    },
+    signal: stopping.signal,
+    bindKeys: (scroll, keys) => {
+      const bound = { scroll, keys };
+      paging = bound;
+      return () => {
+        if (paging === bound) {
+          paging = undefined;
+        }
+      };
+    },
+  });
+
+  let opened = 0;
+  const open = async (): Promise<void> => {
+    const run = ++opened;
+    const current = () => run === opened && !stopping.signal.aborted;
+    const location = here();
+    let loading = true;
+    // Dismissing the loading dialog cancels the viewer.
+    dialog
+      .alert({
+        title: "Loading prompts",
+        message: "Reading loaded agent prompts and skills…",
+      })
+      .then(() => {
+        if (loading && run === opened) {
+          opened++;
+        }
+      })
+      .catch(() => undefined);
+
+    /** Whether the dialog that just closed was closed by the user rather than replaced. */
+    const closedByUser = async (): Promise<boolean> => {
+      // The host enters the modal mode for a replacing dialog a turn later.
+      await nextTurn();
+      return current() && context.keymap.mode.current() !== MODAL_MODE;
+    };
+    const choose = async (options: SelectOptions): Promise<Outcome> => {
+      if (!current()) {
+        return "left";
+      }
+      loading = false;
+      const value: unknown = await dialog.select(options);
+      if (typeof value === "string") {
+        return current() ? { value } : "left";
+      }
+      return (await closedByUser()) ? "back" : "left";
+    };
+    /** Resolves true when the viewer must stop instead of returning to the parent menu. */
+    const read = async (title: string, text: string): Promise<boolean> => {
+      if (!current()) {
+        return true;
+      }
+      await new Promise<void>((resolve) => {
+        dialog.show(
+          () =>
+            // OpenTUI accepts Renderable children; Solid's shared JSX type still names DOM nodes.
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- OpenTUI's reconciler inserts Renderable instances directly.
+            viewer({
+              title,
+              text: text === "" ? "(empty text)" : text,
+            }) as unknown as DialogElement,
+          resolve,
+        );
+        dialog.set({ size: "xlarge" });
+      });
+      return !(await closedByUser());
+    };
+    const preview = async (entry: Entry): Promise<boolean> => {
+      const parts = previewParts(entry.text);
+      if (parts.length === 1) {
+        return read(entry.title, parts[0]);
+      }
+      // Only oversized text is split, keeping each rendered view bounded.
+      let selected: string | undefined;
+      for (;;) {
+        const picked = await choose({
+          title: `${entry.title} — parts`,
+          current: selected,
+          options: parts.map((_, index) => ({
+            title: `Part ${index + 1} of ${parts.length}`,
+            value: String(index),
+          })),
+        });
+        if (typeof picked === "string") {
+          return picked === "left";
+        }
+        selected = picked.value;
+        const index = Number(picked.value);
+        if (
+          await read(
+            `${entry.title} — part ${index + 1}/${parts.length}`,
+            parts[index],
+          )
+        ) {
+          return true;
+        }
+      }
+    };
+    const entries = async (
+      title: string,
+      all: readonly Entry[],
+      empty: string,
+      hasHidden: boolean,
+    ): Promise<boolean> => {
+      let selected: string | undefined;
+      for (;;) {
+        const visible = all.filter(
+          (entry) => preferences.showHidden || !entry.hidden,
+        );
+        const picked = await choose({
+          title,
+          current: selected,
+          options: [
+            ...(visible.length > 0
+              ? visible.map(({ title, value }) => ({ title, value }))
+              : [{ title: empty, value: placeholder, disabled: true }]),
+            ...(hasHidden
+              ? [
+                  {
+                    title: preferences.showHidden
+                      ? "Hide hidden agents"
+                      : "Show hidden agents",
+                    value: hiddenToggle,
+                    category: "Visibility",
+                  },
+                ]
+              : []),
+          ],
+        });
+        if (typeof picked === "string") {
+          return picked === "left";
+        }
+        if (picked.value === hiddenToggle) {
+          await setPreferences((draft) => {
+            draft.showHidden = !draft.showHidden;
+          });
+          continue;
+        }
+        const entry = visible.find((item) => item.value === picked.value);
+        if (entry === undefined) {
+          continue;
+        }
+        selected = entry.value;
+        if (await preview(entry)) {
+          return true;
+        }
+      }
+    };
+
+    let serverAnswered = true;
+    try {
+      await refresh();
+    } catch {
+      serverAnswered = false;
+    }
+    let agents: Entry[];
+    let skills: Entry[];
+    try {
+      await Promise.all([
+        context.data.location.agent.sync(location),
+        context.data.location.skill.sync(location),
+      ]);
+      const loadedAgents = context.data.location.agent.list(location);
+      const loadedSkills = context.data.location.skill.list(location);
+      if (loadedAgents === undefined || loadedSkills === undefined) {
+        throw new Error(`Could not read loaded prompts from ${host.name}.`);
+      }
+      agents = loadedAgents.map((agent) => {
+        const fallback = agent.system === undefined || agent.system === "";
+        const labels = [
+          agent.hidden ? "hidden" : "",
+          fallback ? "default prompt" : "",
+        ].filter(Boolean);
+        return {
+          title: `Agent: ${agent.id}${labels.length > 0 ? ` (${labels.join(", ")})` : ""}`,
+          value: `agent:${agent.id}`,
+          text:
+            agent.system === undefined || agent.system === ""
+              ? `(no agent prompt — ${host.name}'s default prompt is used)`
+              : agent.system,
+          hidden: agent.hidden,
+        };
+      });
+      skills = loadedSkills.map((skill) => ({
+        title: `Skill: ${skill.name}`,
+        value: `skill:${skill.id}`,
+        text:
+          skill.content === ""
+            ? "(no skill text loaded — its body is read when the skill is used)"
+            : skill.content,
+        hidden: false,
+      }));
+    } catch (error) {
+      const retry = await choose({
+        title: "View prompts",
+        options: [
+          {
+            title: "Retry viewing prompts",
+            value: "retry",
+            description: errorMessage(error),
+          },
+        ],
+      });
+      if (typeof retry !== "string") {
+        await open();
+      }
+      return;
+    }
+
+    let section: string | undefined;
+    for (;;) {
+      const picked = await choose({
+        title: "View prompts",
+        current: section,
+        options: [
+          { title: "Agents", value: "agents" },
+          { title: "Skills", value: "skills" },
+          ...(serverAnswered
+            ? []
+            : [
+                {
+                  title: "Prompt Composer's server part did not answer",
+                  value: placeholder,
+                  description: `Prompts are shown as ${host.name} loaded them last.`,
+                  disabled: true,
+                },
+              ]),
+        ],
+      });
+      if (typeof picked === "string") {
+        return;
+      }
+      section = picked.value;
+      const stop =
+        section === "agents"
+          ? await entries(
+              "Loaded agent prompts",
+              agents,
+              "No agent prompts to show",
+              agents.some((agent) => agent.hidden),
+            )
+          : await entries("Loaded skills", skills, "No skills loaded", false);
+      if (stop) {
+        return;
+      }
+    }
+  };
+
+  context.keymap.layer(() => ({
+    mode: "global",
+    commands: [
+      {
+        id: "prompt-composer.view-prompts",
+        title: "View prompts",
+        group: "Prompts",
+        palette: true,
+        slash: { name: "view-prompts" },
+        run: () => {
+          open().catch((error: unknown) => {
+            toast.show({
+              title: "Prompt Composer",
+              message: `The prompt viewer stopped. ${errorMessage(error)}`,
+              variant: "error",
+            });
+          });
+        },
+      },
+    ],
+  }));
+
+  return () => {
+    stopping.abort();
+    stopNotices();
+    stopReconnects();
+  };
+}
+
+/** The TUI plugin for one host on the generation-2 plugin API. */
+export function createTui(host: Host): Plugin.Definition {
+  return {
+    id: "prompt-composer",
+    setup: (context) => startTui(host, context),
+  };
+}

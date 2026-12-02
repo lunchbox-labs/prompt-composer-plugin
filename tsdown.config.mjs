@@ -6,7 +6,9 @@ import { defineConfig } from "tsdown";
 // and output are relative to the package, not to this file.
 //
 // The private core is bundled into the package, and every other import stays
-// a bare import that the host provides. The three entries build together, so
+// a bare import that the host provides. Each package's entries import only
+// the core adapter for its host's plugin API generation, so the other
+// generation's adapter is left out. The three entries build together, so
 // each core module is emitted once per package: a module more than one entry
 // uses, such as the include engine and its error classes, goes to a shared
 // chunk instead of being copied into each entry.
@@ -15,7 +17,7 @@ import { defineConfig } from "tsdown";
 function hostPlugin() {
   const { name } = JSON.parse(readFileSync("package.json", "utf8"));
   const plugins = {
-    "@lunchbox-labs/opencode-prompt-composer": "@opencode-ai/plugin",
+    "@lunchbox-labs/opencode-prompt-composer": "@opencode/plugin",
     "@lunchbox-labs/kilo-prompt-composer": "@kilocode/plugin",
   };
   if (!Object.hasOwn(plugins, name)) {

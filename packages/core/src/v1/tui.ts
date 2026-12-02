@@ -2,11 +2,11 @@ import type {
   TuiPlugin,
   TuiPluginApi,
   TuiPluginModule,
-} from "@opencode-ai/plugin/tui";
+} from "@kilocode/plugin/tui";
 import { createFixedMenu } from "./fixed-menu.ts";
-import type { Host } from "./host.ts";
+import type { Host } from "../host.ts";
 import { dialogNavigation } from "./navigation.ts";
-import { previewParts } from "./preview.ts";
+import { previewParts } from "../preview.ts";
 import { createTextViewer } from "./text-viewer.ts";
 
 const builtinsKey = "prompt-composer.showBuiltins";

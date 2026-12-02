@@ -1,31 +1,12 @@
 import { EventEmitter } from "node:events";
-import { registerHooks } from "node:module";
-import type { TuiDialogSelectProps } from "@opencode-ai/plugin/tui";
+import type { TuiDialogSelectProps } from "@kilocode/plugin/tui";
 import {
   BoxRenderable,
   ScrollBoxRenderable,
   SelectRenderable,
   TextRenderable,
-} from "./fixed-menu-runtime.ts";
-
-// Core's menu and viewer import the host renderer. A packed host package
-// bundles both into its dist/tui.js.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      specifier === "@opentui/core" &&
-      /\/(?:fixed-menu|text-viewer)\.(?:ts|js)$|\/dist\/tui\.js$/.test(
-        context.parentURL ?? "",
-      )
-    ) {
-      return {
-        url: new URL("./fixed-menu-runtime.ts", import.meta.url).href,
-        shortCircuit: true,
-      };
-    }
-    return nextResolve(specifier, context);
-  },
-});
+} from "../opentui-runtime.ts";
+import "../use-opentui-runtime.ts";
 
 export const fixedMenuApi = {
   renderer: Object.assign(new EventEmitter(), { height: 40 }),

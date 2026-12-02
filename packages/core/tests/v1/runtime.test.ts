@@ -3,16 +3,16 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { type TestContext, test } from "node:test";
-import type { Config, Hooks, PluginInput } from "@opencode-ai/plugin";
-import { discoverPrompts } from "../src/discovery.ts";
-import { expandWithReader } from "../src/include-core.ts";
-import { expandIncludes } from "../src/includes.ts";
-import { compose } from "../src/runtime.ts";
-import { opencode } from "../src/host.ts";
-import { createServer } from "../src/server.ts";
+import type { Config, Hooks, PluginInput } from "@kilocode/plugin";
+import { discoverPrompts } from "../../src/discovery.ts";
+import { expandWithReader } from "../../src/include-core.ts";
+import { expandIncludes } from "../../src/includes.ts";
+import { compose } from "../../src/v1/runtime.ts";
+import { worktreeHost } from "../worktree-host.ts";
+import { createServer } from "../../src/v1/server.ts";
 import { recordingToasts } from "./toasts.ts";
 
-const server = createServer(opencode);
+const server = createServer(worktreeHost);
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "prompt-runtime-"));
@@ -283,7 +283,7 @@ test("include failures identify consumers and logical cycles without native path
     join(root, ".opencode/prompts/b.md"),
     "SECRET B {{include:a.md}}",
   );
-  const inventory = await discoverPrompts({ ...context, host: opencode });
+  const inventory = await discoverPrompts({ ...context, host: worktreeHost });
   for (const [native, consumer] of [
     [
       { agent: { review: { prompt: "SECRET {{include:a.md}}" } } },

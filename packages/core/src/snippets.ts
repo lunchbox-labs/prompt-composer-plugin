@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import {
   type DiscoveredPrompt,
@@ -10,12 +11,13 @@ import {
   type PromptDependency,
   type SkippedInclude,
   SnippetChangedError,
+  expandWithLoadedReader,
   expandWithReader,
   readSnippet,
 } from "./include-core.ts";
 import { mapBounded } from "./bounded.ts";
-import { SettingsError } from "./errors.ts";
-import { errorMessage } from "./notices.ts";
+import { SettingsError, errorMessage } from "./errors.ts";
+import type { Host } from "./host.ts";
 import { verifyInventory, verifyReads } from "./read-consistency.ts";
 
 export type Expand = (
@@ -23,10 +25,19 @@ export type Expand = (
   consumer: string,
   skip: SkippedInclude,
 ) => Promise<string>;
-export interface StartupSnippets {
+export type ExpandLoaded = (
+  text: string,
+  consumer: string,
+  skip: SkippedInclude,
+) => string;
+export interface CapturedSnippets {
   expand: Expand;
+  /** The same expansion without yielding, for callers that must stay synchronous. */
+  expandLoaded: ExpandLoaded;
   /** What capture left out or could not confirm; composition still uses the rest. */
   warnings: readonly string[];
+  /** Changes whenever a later capture would expand or warn differently. */
+  digest: string;
 }
 type Captured = { source: PromptDependency } | { error: unknown };
 interface FailedRead {
@@ -36,11 +47,6 @@ interface FailedRead {
 }
 
 const CAPTURE_ATTEMPTS = 3;
-const snippetKeptChanging = (product: string) =>
-  `A prompt snippet kept changing while loading. Restart ${product} once edits settle.`;
-
-// Native instance disposal reruns factories but keeps the same imported module.
-const snapshots = new Map<string, Promise<StartupSnippets>>();
 
 async function read(
   reference: string,
@@ -81,8 +87,14 @@ async function verifyFailedReads(failed: readonly FailedRead[]): Promise<void> {
 async function captureOnce(
   context: DiscoveryContext,
   environment: NodeJS.ProcessEnv,
+  retryAdvice: string,
   skip: (warning: string) => void,
-): Promise<{ expand: Expand; changed?: unknown }> {
+): Promise<{
+  expand: Expand;
+  expandLoaded: ExpandLoaded;
+  identity: unknown;
+  changed?: unknown;
+}> {
   const inventory = await discoverPrompts(context, environment, skip);
   const entries = [...inventory.files];
   const loaded = await mapBounded(entries, ([reference, source]) =>
@@ -112,85 +124,99 @@ async function captureOnce(
   const changed: unknown = checks.find(
     (check): check is PromiseRejectedResult => check.status === "rejected",
   )?.reason;
-  const expand: Expand = (text, consumer, skipInclude) =>
-    expandWithReader(
-      text,
-      (reference) => {
-        const entry = captured.get(reference);
-        if (entry === undefined) {
-          return Promise.resolve(undefined);
-        }
-        if ("error" in entry) {
-          // Hooks reuse this capture until restart, so trying again cannot help.
-          throw entry.error instanceof SnippetChangedError
-            ? new SettingsError(snippetKeptChanging(context.host.name))
-            : entry.error;
-        }
-        return Promise.resolve(entry.source);
-      },
-      consumer,
-      skipInclude,
-    );
-  return { expand, changed };
+  const lookup = (reference: string): PromptDependency | undefined => {
+    const entry = captured.get(reference);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if ("error" in entry) {
+      // The capture is reused until it is replaced, so trying again cannot help.
+      throw entry.error instanceof SnippetChangedError
+        ? new SettingsError(
+            `A prompt snippet kept changing while loading. ${retryAdvice}`,
+          )
+        : entry.error;
+    }
+    return entry.source;
+  };
+  return {
+    expand: (text, consumer, skipInclude) =>
+      expandWithReader(
+        text,
+        (reference) => Promise.resolve(lookup(reference)),
+        consumer,
+        skipInclude,
+      ),
+    expandLoaded: (text, consumer, skipInclude) =>
+      expandWithLoadedReader(text, lookup, consumer, skipInclude),
+    identity: [
+      inventory.directories,
+      [...captured].map(([reference, entry]) =>
+        "source" in entry
+          ? [reference, entry.source.path, entry.source.text]
+          : [reference, errorMessage(entry.error)],
+      ),
+    ],
+    changed,
+  };
 }
 
-async function capture(
+/**
+ * Reads every winning snippet into memory, including files first used by
+ * later skills. `retryAdvice` is the sentence that tells the user when an
+ * unsettled file is read again.
+ */
+export async function captureSnippets(
   context: DiscoveryContext,
   environment: NodeJS.ProcessEnv,
-): Promise<StartupSnippets> {
+  retryAdvice: string,
+): Promise<CapturedSnippets> {
   for (let attempt = 1; ; attempt++) {
     const warnings: string[] = [];
-    const attempted = await captureOnce(context, environment, (warning) =>
-      warnings.push(warning),
+    const attempted = await captureOnce(
+      context,
+      environment,
+      retryAdvice,
+      (warning) => warnings.push(warning),
     );
     if (attempted.changed !== undefined) {
       if (attempt < CAPTURE_ATTEMPTS) {
         continue;
       }
-      // The verification advice targets library callers; here, a restart retries.
+      // The verification advice targets library callers; here, the capture is read again later.
       const reason = errorMessage(attempted.changed)
         .replace(/ Retry composition\.$/, "")
         .replace(" Try again.", "");
       warnings.push(
-        `Prompt files could not be confirmed unchanged after ${CAPTURE_ATTEMPTS} reads, so the latest reads are used. Restart ${context.host.name} once edits settle. ${reason}`,
+        `Prompt files could not be confirmed unchanged after ${CAPTURE_ATTEMPTS} reads, so the latest reads are used. ${retryAdvice} ${reason}`,
       );
     }
-    return { expand: attempted.expand, warnings };
+    return {
+      expand: attempted.expand,
+      expandLoaded: attempted.expandLoaded,
+      warnings,
+      digest: createHash("sha256")
+        .update(JSON.stringify([attempted.identity, warnings]))
+        .digest("hex"),
+    };
   }
 }
 
-/** Capture all winning raw snippets once, including files first used by later skills/profiles. */
-export function startupSnippets(
-  context: DiscoveryContext,
-): Promise<StartupSnippets> {
-  const { host } = context;
-  const normalized = {
-    directory: resolve(context.directory),
-    worktree: resolve(context.worktree),
-    host,
-  };
-  // The whole profile, so two profiles that read different directories never
-  // share a capture.
-  const key = JSON.stringify([host, normalized.directory, normalized.worktree]);
-  const previous = snapshots.get(key);
-  if (previous !== undefined) {
-    return previous;
-  }
-  const environment = { ...process.env };
+/**
+ * The environment with the host's config locations made absolute, so a later
+ * change of working directory cannot move them. The source is injectable for
+ * isolated tests.
+ */
+export function discoveryEnvironment(
+  host: Host,
+  source: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const environment = { ...source };
   environment.XDG_CONFIG_HOME = configHome(host, environment);
   environment[host.env.testHome] = resolve(hostHome(host, environment));
   const custom = environment[host.env.configDirectory];
   if (custom !== undefined && custom !== "") {
     environment[host.env.configDirectory] = resolve(custom);
   }
-  const loaded = capture(normalized, environment);
-  snapshots.set(key, loaded);
-  // Hooks report a failed capture on use. Forget it so the next instance
-  // reload captures again instead of keeping the failure until restart.
-  loaded.catch(() => {
-    if (snapshots.get(key) === loaded) {
-      snapshots.delete(key);
-    }
-  });
-  return loaded;
+  return environment;
 }

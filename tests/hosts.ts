@@ -9,6 +9,11 @@ export interface TestHost {
   packageName: string;
   /** The project config directory the fixtures write to. */
   projectDirectory: string;
+  /**
+   * The generation of the host's plugin API, which picks the core adapter
+   * the package bundles and the test flow that drives it.
+   */
+  pluginApi: 1 | 2;
   /** The host's plugin API package, which consumers type-check against. */
   pluginPackage: string;
   /** The host's npm CLI package, whose versions the native lanes resolve. */
@@ -43,10 +48,13 @@ export const hosts: Record<TestHost["id"], TestHost> = {
     workspace: "packages/opencode",
     packageName: "@lunchbox-labs/opencode-prompt-composer",
     projectDirectory: ".opencode",
-    pluginPackage: "@opencode-ai/plugin",
-    cliPackage: "opencode-ai",
+    pluginApi: 2,
+    pluginPackage: "@opencode/plugin",
+    cliPackage: "@opencode/cli",
     platformPackage: (platform) =>
-      platform === "win32" ? "opencode-windows-x64" : "opencode-linux-x64",
+      platform === "win32"
+        ? "@opencode/cli-windows-x64"
+        : "@opencode/cli-linux-x64",
     binary: "opencode",
     envPrefix: "OPENCODE",
     configFile: "opencode.jsonc",
@@ -62,6 +70,7 @@ export const hosts: Record<TestHost["id"], TestHost> = {
     workspace: "packages/kilo",
     packageName: "@lunchbox-labs/kilo-prompt-composer",
     projectDirectory: ".kilo",
+    pluginApi: 1,
     pluginPackage: "@kilocode/plugin",
     cliPackage: "@kilocode/cli",
     platformPackage: (platform) =>

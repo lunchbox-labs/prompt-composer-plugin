@@ -14,12 +14,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { promisify } from "node:util";
-import type { Config, PluginInput } from "@opencode-ai/plugin";
-import { opencode } from "../src/host.ts";
-import { createServer } from "../src/server.ts";
+import type { Config, PluginInput } from "@kilocode/plugin";
+import { worktreeHost } from "../worktree-host.ts";
+import { createServer } from "../../src/v1/server.ts";
 import { recordingToasts } from "./toasts.ts";
 
-const server = createServer(opencode);
+const server = createServer(worktreeHost);
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "prompt-startup-"));
@@ -387,9 +387,9 @@ test("a fresh process sees edited, added and removed snippets", async (t) => {
   await writeFile(join(f.directory, "added.md"), "Added");
   await rm(join(f.directory, "deleted.md"));
   const script = `import assert from 'node:assert/strict';
-import { opencode } from ${JSON.stringify(new URL("../src/host.ts", import.meta.url).href)};
-import { createServer } from ${JSON.stringify(new URL("../src/server.ts", import.meta.url).href)};
-const server = createServer(opencode);
+import { worktreeHost } from ${JSON.stringify(new URL("../worktree-host.ts", import.meta.url).href)};
+import { createServer } from ${JSON.stringify(new URL("../../src/v1/server.ts", import.meta.url).href)};
+const server = createServer(worktreeHost);
 const hooks = await server.server({ directory: process.argv[1], worktree: process.argv[1] });
 const config = { command: { check: { template: '{{include:body.md}} {{include:added.md}}' } } };
 await hooks.config(config);
@@ -790,9 +790,9 @@ test(
       await writeFile(join(f.directory, `${index}.md`), `Snippet ${index}`);
     }
     const script = `import assert from 'node:assert/strict';
-import { opencode } from ${JSON.stringify(new URL("../src/host.ts", import.meta.url).href)};
-import { createServer } from ${JSON.stringify(new URL("../src/server.ts", import.meta.url).href)};
-const server = createServer(opencode);
+import { worktreeHost } from ${JSON.stringify(new URL("../worktree-host.ts", import.meta.url).href)};
+import { createServer } from ${JSON.stringify(new URL("../../src/v1/server.ts", import.meta.url).href)};
+const server = createServer(worktreeHost);
 const hooks = await server.server({ directory: process.argv[1], worktree: process.argv[1] });
 await hooks.config({});
 for (let index = 0; index < 800; index++) {

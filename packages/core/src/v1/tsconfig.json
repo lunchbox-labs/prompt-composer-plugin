@@ -1,0 +1,14 @@
+{
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@opentui/*": ["../../../kilo/node_modules/@opentui/*"],
+      "@opentui/keymap/extras": [
+        "../../../kilo/node_modules/@opentui/keymap/src/extras/index.d.ts"
+      ],
+      "solid-js": ["../../../kilo/node_modules/solid-js"],
+      "solid-js/*": ["../../../kilo/node_modules/solid-js/*"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

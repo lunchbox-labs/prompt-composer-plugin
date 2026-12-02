@@ -7,12 +7,12 @@ import type {
   TuiPluginApi,
   TuiPluginMeta,
   TuiPluginModule,
-} from "@opencode-ai/plugin/tui";
+} from "@kilocode/plugin/tui";
 import {
   destroyFixedMenu,
   dialogView,
   fixedMenuApi,
-} from "../packages/core/tests/fixed-menu-harness.ts";
+} from "../packages/core/tests/v1/fixed-menu-harness.ts";
 
 export type Request = (path: string, body?: unknown) => Promise<unknown>;
 interface View {
@@ -295,69 +295,4 @@ export async function exercisePromptViewer(
   assert.deepEqual(await request("/config"), config);
   assert.deepEqual(await request("/agent"), nativeAgents);
   assert.equal(await readFile(authoredPath, "utf8"), saved);
-}
-
-/** Exercise the same full snapshot loader and revision-checked apply path as Config Composer's TUI. */
-export async function exerciseConfigEditor(
-  plugin: string,
-  configRoot: string,
-  request: Request,
-) {
-  const load = (name: string): Promise<unknown> =>
-    import(pathToFileURL(join(plugin, "dist/config-composer", name)).href);
-  const storage = (await load("storage.js")) as {
-    loadSnapshot: (...args: unknown[]) => Promise<unknown>;
-  };
-  const baseline = (await load("composition/runtime-baseline.js")) as {
-    readRuntimeBaseline: (...args: unknown[]) => unknown;
-    readRuntimeRevision: (...args: unknown[]) => unknown;
-  };
-  const apply = (await load("composition/apply.js")) as {
-    applySavedComposition: (
-      snapshot: unknown,
-      previous: unknown,
-      port: {
-        assertCurrent(): void;
-        activity(): Promise<unknown>;
-        dispose(): Promise<void>;
-        refresh(): Promise<unknown>;
-      },
-    ) => Promise<unknown>;
-  };
-  const path = (await request("/path")) as {
-    directory: string;
-    worktree: string;
-  };
-  const location = {
-    root:
-      path.worktree === "/" || path.worktree === ""
-        ? path.directory
-        : path.worktree,
-    directory: path.directory,
-  };
-  const config = await request("/config");
-  const native = baseline.readRuntimeBaseline(config, location, configRoot);
-  const snapshot = await storage.loadSnapshot(
-    configRoot,
-    location.root,
-    native,
-    path.directory,
-    path.worktree,
-  );
-  await apply.applySavedComposition(
-    snapshot,
-    baseline.readRuntimeRevision(config, location, configRoot),
-    {
-      assertCurrent() {},
-      activity: () => request("/session/status"),
-      async dispose() {
-        assert.equal(await request("/instance/dispose", {}), true);
-      },
-      async refresh() {
-        const current = await request("/config");
-        await Promise.all([request("/config/providers"), request("/agent")]);
-        return baseline.readRuntimeRevision(current, location, configRoot);
-      },
-    },
-  );
 }

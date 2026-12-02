@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
-import type { Config } from "@opencode-ai/plugin";
-import type { TuiPluginApi, TuiPluginMeta } from "@opencode-ai/plugin/tui";
-import { MAX_CODE_POINTS_PER_VIEW } from "../src/preview.ts";
-import { opencode } from "../src/host.ts";
-import { createTui } from "../src/tui.ts";
+import type { Config } from "@kilocode/plugin";
+import type { TuiPluginApi, TuiPluginMeta } from "@kilocode/plugin/tui";
+import { MAX_CODE_POINTS_PER_VIEW } from "../../src/preview.ts";
+import { worktreeHost } from "../worktree-host.ts";
+import { createTui } from "../../src/v1/tui.ts";
 import {
   destroyFixedMenu,
   dialogView,
   fixedMenuApi,
 } from "./fixed-menu-harness.ts";
 
-const tui = createTui(opencode);
+const tui = createTui(worktreeHost);
 
 interface View {
   title: string;

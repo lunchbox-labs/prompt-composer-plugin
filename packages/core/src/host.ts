@@ -1,7 +1,8 @@
 /**
- * What differs between the hosts that load Prompt Composer. Every host loads
- * the same plugin and TUI API shape; these values mirror where each one
- * reads its configuration and how it names itself.
+ * What differs between the hosts that load Prompt Composer: where each one
+ * reads its configuration and how it names itself. Which plugin API a host
+ * speaks is not part of the profile; the host package picks the adapter for
+ * its API generation (`v1` or `v2`) and passes it this data.
  */
 export interface Host {
   /** Product name used in messages, such as "Restart OpenCode". */
@@ -10,17 +11,45 @@ export interface Host {
   readonly globalDirectory: string;
   /** Config directories the host reads in each project ancestor, in load order. */
   readonly projectDirectories: readonly string[];
+  /**
+   * How far above the session directory the host looks for project config
+   * directories: up to the worktree, or up to the filesystem root.
+   */
+  readonly projectSearch: "worktree" | "filesystem-root";
+  /**
+   * Which project config directory wins when two hold the same file: the one
+   * nearest the session directory, or the outermost one.
+   */
+  readonly projectPrecedence: "nearest" | "outermost";
   /** Config directories the host reads under the home directory, in load order. */
   readonly homeDirectories: readonly string[];
+  /**
+   * The managed configuration directory the host reads above everything
+   * else, by platform, if it has one.
+   */
+  readonly systemDirectory?: {
+    readonly darwin: string;
+    readonly linux: string;
+    /** Directory name under %ProgramData%. */
+    readonly windows: string;
+  };
   /** Environment variables the host reads for its config locations. */
   readonly env: {
-    /** Set to "true" or "1" to skip project config directories. */
-    readonly disableProjectConfig: string;
-    /** An extra config directory, read last. */
+    /**
+     * Set to "true" or "1" to skip project config directories. The first
+     * variable that is set decides, whatever its value.
+     */
+    readonly disableProjectConfig: readonly string[];
+    /** A custom config directory; `customConfigDirectory` says how it is used. */
     readonly configDirectory: string;
     /** Replaces the home directory, as the host's own tests do. */
     readonly testHome: string;
   };
+  /**
+   * Whether the custom config directory is read in addition to the global
+   * one, after every other directory, or replaces the global one.
+   */
+  readonly customConfigDirectory: "additional" | "replaces-global";
   /** Whether the host trims surrounding whitespace from its home directory. */
   readonly trimsHome: boolean;
   /** Whether line breaks are removed from XDG_CONFIG_HOME before it is used. */
@@ -32,19 +61,31 @@ export interface Host {
   readonly builtinSkillDirectory?: string;
 }
 
-/** Mirrors OpenCode 1.19.0 through 1.19.6. */
+/** Mirrors OpenCode 2.4.0 through 2.4.3. */
 export const opencode: Host = Object.freeze({
   name: "OpenCode",
   globalDirectory: "opencode",
   projectDirectories: Object.freeze([".opencode"]),
-  homeDirectories: Object.freeze([".opencode"]),
+  projectSearch: "filesystem-root",
+  projectPrecedence: "nearest",
+  // OpenCode 2 has no separate home lookup; ~/.opencode is read as a project
+  // ancestor when the session directory is under the home directory.
+  homeDirectories: Object.freeze([]),
+  systemDirectory: Object.freeze({
+    darwin: "/Library/Application Support/opencode",
+    linux: "/etc/opencode",
+    windows: "opencode",
+  }),
   env: Object.freeze({
-    disableProjectConfig: "OPENCODE_DISABLE_PROJECT_CONFIG",
+    disableProjectConfig: Object.freeze([
+      "OPENCODE_CONFIG_PROJECT_DISABLE",
+      "OPENCODE_DISABLE_PROJECT_CONFIG",
+    ]),
     configDirectory: "OPENCODE_CONFIG_DIR",
     testHome: "OPENCODE_TEST_HOME",
   }),
+  customConfigDirectory: "replaces-global",
   trimsHome: false,
-  // OpenCode 1.19 uses XDG_CONFIG_HOME as given.
   stripsConfigHomeLineBreaks: false,
 });
 
@@ -56,12 +97,15 @@ export const kilo: Host = Object.freeze({
   name: "Kilo",
   globalDirectory: "kilo",
   projectDirectories: Object.freeze([".kilocode", ".kilo"]),
+  projectSearch: "worktree",
+  projectPrecedence: "outermost",
   homeDirectories: Object.freeze([".kilocode", ".kilo"]),
   env: Object.freeze({
-    disableProjectConfig: "KILO_DISABLE_PROJECT_CONFIG",
+    disableProjectConfig: Object.freeze(["KILO_DISABLE_PROJECT_CONFIG"]),
     configDirectory: "KILO_CONFIG_DIR",
     testHome: "KILO_TEST_HOME",
   }),
+  customConfigDirectory: "additional",
   trimsHome: true,
   // The exception: Kilo 7.8.27 itself uses the value as given, but a line
   // break pasted into the variable never names a real directory.

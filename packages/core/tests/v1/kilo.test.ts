@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { Config } from "@opencode-ai/plugin";
-import { discoverPrompts, discoveryDirectories } from "../src/discovery.ts";
-import { kilo, opencode } from "../src/host.ts";
-import { createServer } from "../src/server.ts";
-import { expandSkillBody } from "../src/skill-body.ts";
+import type { Config } from "@kilocode/plugin";
+import { discoverPrompts, discoveryDirectories } from "../../src/discovery.ts";
+import { kilo } from "../../src/host.ts";
+import { worktreeHost } from "../worktree-host.ts";
+import { createServer } from "../../src/v1/server.ts";
+import { expandSkillBody } from "../../src/v1/skill-body.ts";
 import { recordingToasts } from "./toasts.ts";
 
 // The OpenCode host's behaviour is covered by the other test files; these
@@ -159,7 +160,7 @@ test("Kilo discovery ignores OpenCode roots and environment overrides", async (t
 test("OpenCode discovery ignores Kilo roots and environment overrides", async (t) => {
   const f = await fixture(t);
   const result = await discoverPrompts(
-    { ...f.context, host: opencode },
+    { ...f.context, host: worktreeHost },
     {
       ...f.env,
       KILO_DISABLE_PROJECT_CONFIG: "true",
@@ -180,7 +181,7 @@ test("only Kilo ignores line breaks in XDG_CONFIG_HOME", async (t) => {
   assert.equal(kiloGlobal, join(config, "kilo"));
   // OpenCode 1.19 uses the value as given.
   const [opencodeGlobal] = await discoveryDirectories(
-    { ...f.context, host: opencode },
+    { ...f.context, host: worktreeHost },
     { ...f.env, XDG_CONFIG_HOME: `${config}\n` },
   );
   assert.equal(opencodeGlobal, join(`${config}\n`, "opencode"));
@@ -207,7 +208,7 @@ test("startup capture strips XDG_CONFIG_HOME line breaks before the absolute-pat
     async () => {
       for (const [host, expected] of [
         [kilo, "Review Global kilo"],
-        [opencode, "Review "],
+        [worktreeHost, "Review "],
       ] as const) {
         const project = join(root, `project-${host.globalDirectory}`);
         await mkdir(project, { recursive: true });
@@ -400,7 +401,7 @@ test("built-in framing is accepted only for Kilo's native builtin metadata", asy
   const cases: [typeof kilo, string, string][] = [
     [kilo, "/skills/evidence", output],
     [kilo, "builtin", `${output}trailing`],
-    [opencode, "builtin", output],
+    [worktreeHost, "builtin", output],
   ];
   for (const [host, dir, text] of cases) {
     const notices: string[] = [];

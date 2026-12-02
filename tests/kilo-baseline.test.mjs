@@ -44,6 +44,8 @@ test("release retains independently pinned Kilo SDK and plugin build dependencie
   assert.equal(manifest.devDependencies["@kilocode/plugin"], "7.8.40");
   assert.equal(manifest.devDependencies["@kilocode/sdk"], "7.8.40");
   for (const name of ["@kilocode/plugin", "@kilocode/sdk"]) {
+    // Core's generation-1 adapters are typed against the same API.
+    assert.equal(core.devDependencies[name], "7.8.40", name);
     assert.equal(lock.packages[`node_modules/${name}`].version, "7.8.40", name);
   }
 });
@@ -61,7 +63,8 @@ test("TUI dev dependencies match the pinned Kilo baseline", () => {
   // bundled copies (@opentui 0.5.11 and solid-js 1.9.12). Building against
   // newer releases would let code use APIs no supported host provides.
   // solid-js stays at 1.9.12, the exact peer of @opentui 0.5.11. The OpenCode
-  // packages hoist @opentui 0.4.5, so npm keeps Kilo's copies in its package.
+  // package and core hoist OpenCode's versions, so npm keeps Kilo's copies in
+  // its package, where core's generation-1 sources resolve them too.
   for (const name of ["@opentui/core", "@opentui/keymap", "@opentui/solid"]) {
     assert.equal(manifest.devDependencies[name], "0.5.11", name);
     assert.equal(
@@ -71,6 +74,8 @@ test("TUI dev dependencies match the pinned Kilo baseline", () => {
     );
   }
   assert.equal(manifest.devDependencies["solid-js"], "1.9.12");
-  assert.equal(lock.packages["node_modules/solid-js"].version, "1.9.12");
-  assert.equal(lock.packages["packages/kilo/node_modules/solid-js"], undefined);
+  assert.equal(
+    lock.packages["packages/kilo/node_modules/solid-js"].version,
+    "1.9.12",
+  );
 });

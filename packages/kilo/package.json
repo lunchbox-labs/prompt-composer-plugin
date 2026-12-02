@@ -38,7 +38,7 @@
   ],
   "scripts": {
     "build": "tsdown --config ../../tsdown.config.mjs",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.core.json",
+    "typecheck": "tsc -p tsconfig.json",
     "prepack": "npm run build"
   },
   "devDependencies": {

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { type PromptInventory, discoverPrompts } from "../src/discovery.ts";
-import { opencode } from "../src/host.ts";
+import { worktreeHost } from "./worktree-host.ts";
 import { type PromptDependency, expandIncludes } from "../src/includes.ts";
 import { verifyInventory, verifyReads } from "../src/read-consistency.ts";
 
@@ -34,7 +34,7 @@ async function fixture(t: TestContext) {
   await mkdir(join(root, ".opencode/prompts"), { recursive: true });
   const snippetPath = join(root, ".opencode/prompts/body.md");
   await writeFile(snippetPath, "Original");
-  const context = { directory: root, worktree: root, host: opencode };
+  const context = { directory: root, worktree: root, host: worktreeHost };
   const inventory = await discoverPrompts(context);
   const reads = await readBody(inventory);
   return {

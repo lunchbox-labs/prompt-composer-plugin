@@ -1,7 +1,7 @@
-import { diagnosticName } from "./errors.ts";
-import { type SkippedInclude, hasIncludeMarker } from "./include-core.ts";
-import type { Host } from "./host.ts";
-import { errorMessage, firstProblem } from "./notices.ts";
+import { diagnosticName, errorMessage } from "../errors.ts";
+import { type SkippedInclude, hasIncludeMarker } from "../include-core.ts";
+import type { Host } from "../host.ts";
+import { firstProblem } from "../composition.ts";
 
 const END = "\n</skill_files>\n</skill_content>";
 const UNKNOWN_FRAMING =

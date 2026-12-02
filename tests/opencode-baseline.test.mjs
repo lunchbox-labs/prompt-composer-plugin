@@ -40,14 +40,17 @@ test("published OpenCode package bundles the private core instead of depending o
   assert.equal(manifest.dependencies, undefined);
 });
 
-test("release retains independently pinned SDK and plugin build dependencies", () => {
-  assert.equal(manifest.devDependencies["@opencode-ai/plugin"], "1.19.6");
-  assert.equal(manifest.devDependencies["@opencode-ai/sdk"], "1.19.6");
-  // Core is typed against the same OpenCode API.
-  assert.equal(core.devDependencies["@opencode-ai/plugin"], "1.19.6");
-  assert.equal(core.devDependencies["@opencode-ai/sdk"], "1.19.6");
+test("release retains pinned plugin API and theme build dependencies", () => {
+  for (const name of ["@opencode/plugin", "@opencode/theme"]) {
+    assert.equal(manifest.devDependencies[name], "2.4.3", name);
+    // Core's shared modules and generation-2 adapters are typed against the same API.
+    assert.equal(core.devDependencies[name], "2.4.3", name);
+    assert.equal(lock.packages[`node_modules/${name}`].version, "2.4.3", name);
+  }
+  // OpenCode 2 moved its packages to the @opencode scope.
   for (const name of ["@opencode-ai/plugin", "@opencode-ai/sdk"]) {
-    assert.equal(lock.packages[`node_modules/${name}`].version, "1.19.6", name);
+    assert.equal(manifest.devDependencies[name], undefined, name);
+    assert.equal(core.devDependencies[name], undefined, name);
   }
 });
 
@@ -55,26 +58,25 @@ test("test-only host policy retains the range and floor independently of package
   const support = JSON.parse(
     await readFile(new URL("./opencode.json", import.meta.url), "utf8"),
   );
-  assert.equal(support.range, "1.19.x");
-  assert.equal(support.floor, "1.19.0");
+  assert.equal(support.range, "2.4.x");
+  assert.equal(support.floor, "2.4.0");
 });
 
 test("TUI dev dependencies match the copies every supported OpenCode host loads", () => {
-  // OpenCode 1.19.x maps a plugin's @opentui/* and solid-js imports to its own
-  // bundled copies (@opentui 0.4.5 and a patched solid-js 1.9.10). Building
-  // against newer releases would let code use APIs no supported host provides.
-  // solid-js stays at 1.9.12, the exact peer of @opentui 0.4.5. Core shares
-  // these versions, so npm hoists one copy that both packages resolve.
+  // OpenCode 2.4.x provides a plugin's @opentui/* and solid-js imports from
+  // its own copies (@opentui 0.9.9 and solid-js 1.9.17). Building against
+  // newer releases would let code use APIs no supported host provides. Core
+  // shares these versions, so npm hoists one copy that both packages resolve.
   for (const name of ["@opentui/core", "@opentui/keymap", "@opentui/solid"]) {
-    assert.equal(manifest.devDependencies[name], "0.4.5", name);
-    assert.equal(core.devDependencies[name], "0.4.5", name);
-    assert.equal(lock.packages[`node_modules/${name}`].version, "0.4.5", name);
+    assert.equal(manifest.devDependencies[name], "0.9.9", name);
+    assert.equal(core.devDependencies[name], "0.9.9", name);
+    assert.equal(lock.packages[`node_modules/${name}`].version, "0.9.9", name);
     assert.equal(
       lock.packages[`packages/opencode/node_modules/${name}`],
       undefined,
     );
   }
-  assert.equal(manifest.devDependencies["solid-js"], "1.9.12");
-  assert.equal(core.devDependencies["solid-js"], "1.9.12");
-  assert.equal(lock.packages["node_modules/solid-js"].version, "1.9.12");
+  assert.equal(manifest.devDependencies["solid-js"], "1.9.17");
+  assert.equal(core.devDependencies["solid-js"], "1.9.17");
+  assert.equal(lock.packages["node_modules/solid-js"].version, "1.9.17");
 });

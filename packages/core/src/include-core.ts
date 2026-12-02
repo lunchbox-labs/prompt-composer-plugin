@@ -25,6 +25,10 @@ export type PromptRead = (dependency: PromptDependency) => void;
 export type SnippetReader = (
   reference: string,
 ) => Promise<PromptDependency | undefined>;
+/** A reader over snippets that are already in memory. */
+export type LoadedSnippetReader = (
+  reference: string,
+) => PromptDependency | undefined;
 /**
  * Receives the diagnostic for an include that was left out of the result. A
  * malformed marker stays literal; any other failing include expands to
@@ -32,8 +36,18 @@ export type SnippetReader = (
  */
 export type SkippedInclude = (diagnostic: string) => void;
 
+/**
+ * One expansion, written once for both kinds of reader: it yields each
+ * reference it needs and resumes with what the reader returned, or with the
+ * reader's failure thrown at that point.
+ */
+type Expanding<Result> = Generator<
+  string,
+  Result,
+  PromptDependency | undefined
+>;
+
 interface Expansion {
-  read: SnippetReader;
   includes: number;
   consumer?: string;
   skip?: SkippedInclude;
@@ -163,11 +177,10 @@ export function hasIncludeMarker(text: string): boolean {
   return MARKER.test(text);
 }
 
-async function snippet(
+function* snippet(
   reference: string,
-  context: Expansion,
   optional: boolean,
-): Promise<
+): Expanding<
   { text: string; path: string; sourceText: string; offset: number } | undefined
 > {
   if (!safeSnippetPath(reference)) {
@@ -175,7 +188,7 @@ async function snippet(
       "Prompt includes require a safe relative .md or .txt file path.",
     );
   }
-  const source = await context.read(reference);
+  const source = yield reference;
   if (source === undefined) {
     // Only absence is optional; every read or validation failure still throws.
     if (optional) {
@@ -229,18 +242,18 @@ function diagnostic(
   );
 }
 
-async function expand(
+function* expand(
   text: string,
   context: Expansion,
   stack: IncludeFrame[],
   source?: { sourceText: string; offset: number },
-): Promise<string> {
+): Expanding<string> {
   let position = 0;
   let reference: string | undefined;
-  const include = async (
+  const include = function* (
     marker: string,
     target: string | undefined,
-  ): Promise<string> => {
+  ): Expanding<string> {
     const optional = marker.startsWith("{{include?");
     if (target === undefined) {
       throw new SettingsError(
@@ -253,7 +266,7 @@ async function expand(
         "The prompt include count or nesting limit was exceeded.",
       );
     }
-    const loaded = await snippet(target, context, optional);
+    const loaded = yield* snippet(target, optional);
     if (loaded === undefined) {
       return "";
     }
@@ -262,7 +275,7 @@ async function expand(
         "The prompt includes contain a cycle. Remove the recursive include.",
       );
     }
-    return expand(
+    return yield* expand(
       loaded.text,
       context,
       [...stack, { path: loaded.path, reference: target }],
@@ -303,7 +316,7 @@ async function expand(
       } else {
         reference = match.at(1);
         try {
-          append(await include(marker, reference));
+          append(yield* include(marker, reference));
         } catch (error) {
           if (
             context.skip === undefined ||
@@ -354,5 +367,42 @@ export async function expandWithReader(
   if (!hasIncludeMarker(text)) {
     return text;
   }
-  return expand(text, { read, includes: 0, consumer, skip }, []);
+  const expanding = expand(text, { includes: 0, consumer, skip }, []);
+  let step = expanding.next();
+  while (step.done !== true) {
+    let source: PromptDependency | undefined;
+    try {
+      source = await read(step.value);
+    } catch (error) {
+      step = expanding.throw(error);
+      continue;
+    }
+    step = expanding.next(source);
+  }
+  return step.value;
+}
+
+/** Expands against snippets already in memory, without yielding to the event loop. */
+export function expandWithLoadedReader(
+  text: string,
+  read: LoadedSnippetReader,
+  consumer?: string,
+  skip?: SkippedInclude,
+): string {
+  if (!hasIncludeMarker(text)) {
+    return text;
+  }
+  const expanding = expand(text, { includes: 0, consumer, skip }, []);
+  let step = expanding.next();
+  while (step.done !== true) {
+    let source: PromptDependency | undefined;
+    try {
+      source = read(step.value);
+    } catch (error) {
+      step = expanding.throw(error);
+      continue;
+    }
+    step = expanding.next(source);
+  }
+  return step.value;
 }

@@ -61,7 +61,11 @@ export class SelectRenderable extends BoxRenderable {
 }
 
 export class ScrollBoxRenderable extends BoxRenderable {
+  readonly scrolled: [amount: number, unit: string][] = [];
   focus() {}
+  scrollBy(amount: number, unit: string) {
+    this.scrolled.push([amount, unit]);
+  }
 }
 
 export const SelectRenderableEvents = {

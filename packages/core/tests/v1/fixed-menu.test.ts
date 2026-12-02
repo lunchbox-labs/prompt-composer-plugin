@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { TuiPluginApi } from "@opencode-ai/plugin/tui";
+import type { TuiPluginApi } from "@kilocode/plugin/tui";
 import {
   destroyFixedMenu,
   fixedMenuApi,
   fixedMenuView,
 } from "./fixed-menu-harness.ts";
-import { createFixedMenu } from "../src/fixed-menu.ts";
-import { SelectRenderable } from "./fixed-menu-runtime.ts";
+import { createFixedMenu } from "../../src/v1/fixed-menu.ts";
+import { SelectRenderable } from "../opentui-runtime.ts";
 
 test("fixed menus preserve the current choice and deliver moves and selection", async () => {
   const controller = new AbortController();

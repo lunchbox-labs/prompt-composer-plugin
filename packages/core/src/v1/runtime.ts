@@ -1,19 +1,19 @@
-import type { Config } from "@opencode-ai/plugin";
-import { diagnosticName } from "./errors.ts";
-import type { SkippedInclude } from "./include-core.ts";
-import { errorMessage } from "./notices.ts";
+import type { Config } from "@kilocode/plugin";
+import {
+  type IncompleteConsumer,
+  composedOrNative,
+  compositionFailure,
+} from "../composition.ts";
+import { diagnosticName } from "../errors.ts";
+import type { SkippedInclude } from "../include-core.ts";
+
+export type { IncompleteConsumer } from "../composition.ts";
 
 export type ConsumerExpand = (
   text: string,
   consumer: string,
   skip: SkippedInclude,
 ) => Promise<string>;
-
-/** Problems in one consumer, in the order they were found. */
-export interface IncompleteConsumer {
-  consumer: string;
-  problems: string[];
-}
 
 /**
  * Composes each agent prompt and command template independently. A failing
@@ -38,19 +38,11 @@ export async function compose(
       const composed = await expand(text, consumer, (problem) =>
         problems.push(problem),
       );
-      // An agent or command left with no text would silently lose its role.
-      if (problems.length > 0 && composed.trim() === "") {
-        // Lead with the fallback so the toast says the marker text remains.
-        problems[0] = `Its native text was kept because nothing else was left. ${problems[0]}`;
-        report();
-        return text;
-      }
+      const settled = composedOrNative(text, composed, problems);
       report();
-      return composed;
+      return settled;
     } catch (error) {
-      problems.push(
-        `${errorMessage(error)} Its native text was kept unexpanded.`,
-      );
+      problems.push(compositionFailure(error));
       report();
       return text;
     }

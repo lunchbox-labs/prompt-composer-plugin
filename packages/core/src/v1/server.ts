@@ -4,17 +4,19 @@ import type {
   Plugin,
   PluginInput,
   PluginModule,
-} from "@opencode-ai/plugin";
-import { diagnosticName } from "./errors.ts";
-import type { Host } from "./host.ts";
-import { hasIncludeMarker } from "./include-core.ts";
+} from "@kilocode/plugin";
 import {
-  type NoticeVariant,
-  errorMessage,
-  firstProblem,
-  notify,
-} from "./notices.ts";
-import { type IncompleteConsumer, compose } from "./runtime.ts";
+  type Notice,
+  captureFailure,
+  ignoredOptionsNotice,
+  incompleteNotice,
+  warningsNotice,
+} from "../composition.ts";
+import { diagnosticName } from "../errors.ts";
+import type { Host } from "../host.ts";
+import { hasIncludeMarker } from "../include-core.ts";
+import { type NoticeVariant, notify } from "./notices.ts";
+import { compose } from "./runtime.ts";
 import { expandSkillBody } from "./skill-body.ts";
 import { startupSnippets } from "./startup-snippets.ts";
 
@@ -37,35 +39,6 @@ function bodies(config: Config): Bodies {
     ),
   };
 }
-interface Notice {
-  toast: string;
-  details: string;
-}
-
-function incompleteNotice(
-  incomplete: IncompleteConsumer[],
-  product: string,
-): Notice {
-  const problems = incomplete.flatMap(({ consumer, problems }) =>
-    problems.map((problem) => `${consumer}: ${problem}`),
-  );
-  const toast =
-    incomplete.length === 1
-      ? `Some includes were not expanded in ${incomplete[0].consumer}. ${firstProblem(incomplete[0].problems, product)}`
-      : `Some includes were not expanded in ${incomplete.length} prompts. ${firstProblem(problems, product)}`;
-  return {
-    toast,
-    details: ["Some includes were not expanded.", ...problems].join("\n- "),
-  };
-}
-
-function warningsNotice(warnings: readonly string[], product: string): Notice {
-  return {
-    toast: firstProblem(warnings, product),
-    details: warnings.join("\n"),
-  };
-}
-
 type CommandPart = Parameters<
   NonNullable<Hooks["command.execute.before"]>
 >[1]["parts"][number];
@@ -156,18 +129,17 @@ const promptComposer =
         };
         const first = firstConfig;
         firstConfig = false;
-        const optionsNotice =
-          first && ignoredOptions.length > 0
-            ? `Plugin options are not supported and were ignored: ${ignoredOptions.join(", ")}.`
-            : undefined;
+        const optionsNotice = first
+          ? ignoredOptionsNotice(ignoredOptions)
+          : undefined;
         let snippets: Awaited<typeof startup>;
         try {
           snippets = await startup;
         } catch (error) {
-          const failure = `Prompt files could not be read, so no includes were expanded; agents, commands and skills keep their native text. ${errorMessage(error)}`;
+          const failure = captureFailure(error);
           notices.push({ toast: failure, details: failure });
           if (optionsNotice !== undefined) {
-            notices.push({ toast: optionsNotice, details: optionsNotice });
+            notices.push(optionsNotice);
           }
           announce("error");
           return;
@@ -184,7 +156,7 @@ const promptComposer =
           notices.push(warningsNotice(snippets.warnings, host.name));
         }
         if (optionsNotice !== undefined) {
-          notices.push({ toast: optionsNotice, details: optionsNotice });
+          notices.push(optionsNotice);
         }
         announce();
         // Preserve all host metadata.

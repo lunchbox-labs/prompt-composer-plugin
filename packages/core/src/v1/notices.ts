@@ -1,4 +1,4 @@
-import type { PluginInput } from "@opencode-ai/plugin";
+import type { PluginInput } from "@kilocode/plugin";
 
 type NoticeClient = Partial<Pick<PluginInput["client"], "tui" | "app">>;
 export type NoticeVariant = "warning" | "error";
@@ -44,19 +44,4 @@ export function notify(
   } catch {
     // Notifications are best-effort, including hosts that throw before returning.
   }
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** The first problem in full, then how many more the server log lists. */
-export function firstProblem(
-  problems: readonly string[],
-  product: string,
-): string {
-  const remaining = problems.length - 1;
-  return remaining === 0
-    ? (problems[0] ?? "")
-    : `${problems[0]} See the ${product} log for ${remaining} more.`;
 }

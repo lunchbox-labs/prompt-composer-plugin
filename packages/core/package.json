@@ -15,20 +15,24 @@
   },
   "exports": {
     "./host": "./src/host.ts",
-    "./server": "./src/server.ts",
-    "./tui": "./src/tui.ts",
-    "./includes": "./src/includes.ts"
+    "./includes": "./src/includes.ts",
+    "./v1/server": "./src/v1/server.ts",
+    "./v1/tui": "./src/v1/tui.ts",
+    "./v2/server": "./src/v2/server.ts",
+    "./v2/tui": "./src/v2/tui.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "typecheck": "tsc -p tsconfig.json && tsc -p src/v1/tsconfig.json && tsc -p tests/v1/tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/*.test.ts tests/v1/*.test.ts tests/v2/*.test.ts"
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "1.19.6",
-    "@opencode-ai/sdk": "1.19.6",
-    "@opentui/core": "0.4.5",
-    "@opentui/keymap": "0.4.5",
-    "@opentui/solid": "0.4.5",
-    "solid-js": "1.9.12"
+    "@kilocode/plugin": "7.8.40",
+    "@kilocode/sdk": "7.8.40",
+    "@opencode/plugin": "2.4.3",
+    "@opencode/theme": "2.4.3",
+    "@opentui/core": "0.9.9",
+    "@opentui/keymap": "0.9.9",
+    "@opentui/solid": "0.9.9",
+    "solid-js": "1.9.17"
   }
 }

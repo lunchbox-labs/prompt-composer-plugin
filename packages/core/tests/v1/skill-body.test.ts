@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { dirname } from "node:path";
 import { test } from "node:test";
-import { opencode } from "../src/host.ts";
-import { expandSkillBody } from "../src/skill-body.ts";
+import { worktreeHost } from "../worktree-host.ts";
+import { expandSkillBody } from "../../src/v1/skill-body.ts";
 
 const metadata = { name: "evidence", dir: "/skills/evidence" };
 
@@ -40,9 +40,15 @@ async function unchangedWithNotice(
 ): Promise<void> {
   const notices: string[] = [];
   assert.equal(
-    await expandSkillBody(opencode, output, info, mustNotExpand, (reason) => {
-      notices.push(reason);
-    }),
+    await expandSkillBody(
+      worktreeHost,
+      output,
+      info,
+      mustNotExpand,
+      (reason) => {
+        notices.push(reason);
+      },
+    ),
     output,
   );
   assert.equal(notices.length, 1);
@@ -54,7 +60,7 @@ test("composes only the native skill body and preserves its complete wrapper", a
   const files = ["/skills/evidence/reference/a.md", "/skills/evidence/b.txt"];
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       nativeOutput(body, metadata, files),
       metadata,
       async (text) => {
@@ -79,7 +85,7 @@ test("include-like metadata and sampled filenames remain literal", async () => {
   const body = "Body {{include:body.md}}";
   const original = nativeOutput(body, info, files);
   assert.equal(
-    await expandSkillBody(opencode, original, info, async (text) => {
+    await expandSkillBody(worktreeHost, original, info, async (text) => {
       assert.equal(text, body);
       return "Expanded body";
     }),
@@ -95,7 +101,7 @@ test("wrapper-only markers and an empty body never reach the expander", async ()
     ]);
     assert.equal(
       await expandSkillBody(
-        opencode,
+        worktreeHost,
         original,
         info,
         mustNotExpand,
@@ -112,7 +118,7 @@ test("built-in skill directory metadata preserves wrapper-only markers", async (
     "/project/{{include:wrapper.md}}",
   ]);
   assert.equal(
-    await expandSkillBody(opencode, original, info, mustNotExpand),
+    await expandSkillBody(worktreeHost, original, info, mustNotExpand),
     original,
   );
 });
@@ -124,7 +130,7 @@ test("built-in skill directory metadata still isolates body includes", async () 
     "/project/{{include:wrapper.md}}",
   ]);
   assert.equal(
-    await expandSkillBody(opencode, original, info, async (text) => {
+    await expandSkillBody(worktreeHost, original, info, async (text) => {
       assert.equal(text, body);
       return "Expanded body";
     }),
@@ -136,7 +142,7 @@ test("marker-free output needs no known framing or metadata", async () => {
   const original = "Unrecognized native output " + "x".repeat(300_000);
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       original,
       undefined,
       mustNotExpand,
@@ -150,7 +156,7 @@ test("body includes preserve their original spacing and escaped syntax for the e
   const body = "{{include:body.md}}\n\\{{include:literal.md}}\n\nLast line";
   const original = nativeOutput(body);
   assert.equal(
-    await expandSkillBody(opencode, original, metadata, async (text) => {
+    await expandSkillBody(worktreeHost, original, metadata, async (text) => {
       assert.equal(text, body);
       return "  expanded text\n";
     }),
@@ -166,7 +172,7 @@ test("verifies Windows paths without interpreting marker-like wrapper text", asy
   const files = [`${info.dir}\\{{include:file.md}}`, `${info.dir}\\other.txt`];
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       nativeOutput("{{include:body.md}}", info, files),
       info,
       async () => "Expanded",
@@ -236,7 +242,7 @@ test("keeps output with unknown or incomplete V1 framing", async () => {
 test("unrecognized framing without a notice callback still returns the output", async () => {
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       "{{include:body.md}}",
       metadata,
       mustNotExpand,
@@ -254,7 +260,7 @@ test("keeps a truncated native result, warning only when it contains includes", 
   const ordinary = nativeOutput("ordinary body");
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       ordinary,
       { ...metadata, truncated: true },
       mustNotExpand,
@@ -275,7 +281,7 @@ test("finds the body after rejecting repeated footer fragments within it", async
   ].join("\n");
   const original = nativeOutput(body, metadata, ["/skills/evidence/final.txt"]);
   assert.equal(
-    await expandSkillBody(opencode, original, metadata, async (text) => {
+    await expandSkillBody(worktreeHost, original, metadata, async (text) => {
       assert.equal(text, body);
       return "Expanded";
     }),
@@ -303,7 +309,7 @@ test("keeps the native output and warns when composition fails as a whole", asyn
   const notices: string[] = [];
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       original,
       metadata,
       async () => {
@@ -325,7 +331,7 @@ test("keeps the composed body and summarizes the includes it left out", async ()
   const notices: string[] = [];
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       original,
       metadata,
       async (_body, _consumer, skip) => {
@@ -348,7 +354,7 @@ test("keeps the native body when every include was left out and nothing else rem
   const notices: string[] = [];
   assert.equal(
     await expandSkillBody(
-      opencode,
+      worktreeHost,
       original,
       metadata,
       async (_body, _consumer, skip) => {

@@ -4,8 +4,13 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { type TestContext, test } from "node:test";
-import { discoverPrompts, discoveryDirectories } from "../src/discovery.ts";
-import { opencode } from "../src/host.ts";
+import {
+  discoverPrompts,
+  discoveryDirectories,
+  systemDirectory,
+} from "../src/discovery.ts";
+import { kilo, opencode } from "../src/host.ts";
+import { worktreeHost } from "./worktree-host.ts";
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "prompt-discovery-"));
@@ -61,7 +66,7 @@ test("mirrors pinned host root order and later relative-path overrides", async (
   const f = await fixture(t);
   for (const directory of f.roots.toReversed()) {
     const result = await discoverPrompts(
-      { directory: f.nested, worktree: f.project, host: opencode },
+      { directory: f.nested, worktree: f.project, host: worktreeHost },
       f.env,
     );
     assert.deepEqual(result.directories, f.roots);
@@ -73,7 +78,7 @@ test("mirrors pinned host root order and later relative-path overrides", async (
     await rm(join(directory, "prompts/review/evidence.md"));
   }
   const empty = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
   );
   assert.equal(empty.files.size, 0);
@@ -84,7 +89,7 @@ test("project disable flag keeps global, home and custom discovery", async (t) =
   // OpenCode 1.19.x's Flag.truthy accepts case-insensitive "true" and "1".
   for (const value of ["1", "true", "TRUE", "True"]) {
     const result = await discoverPrompts(
-      { directory: f.nested, worktree: f.project, host: opencode },
+      { directory: f.nested, worktree: f.project, host: worktreeHost },
       { ...f.env, OPENCODE_DISABLE_PROJECT_CONFIG: value },
     );
     assert.deepEqual(
@@ -104,7 +109,7 @@ test("deduplicates repeated roots and respects worktree traversal boundary", asy
   await mkdir(join(f.root, ".opencode/prompts"), { recursive: true });
   await writeFile(join(f.root, ".opencode/prompts/outside.md"), "outside");
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     { ...f.env, OPENCODE_CONFIG_DIR: f.global },
   );
   assert.deepEqual(result.directories, f.roots.slice(0, -1));
@@ -123,7 +128,7 @@ test("keeps non-regular prompt names only where no root has a regular file", asy
     recursive: true,
   });
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
   );
   assert.equal(
@@ -143,7 +148,7 @@ test("preserves nested relative names, ignores unsupported/hidden files, rejects
   await writeFile(join(f.global, "prompts/.hidden.md"), "Hidden");
   await writeFile(join(f.global, "prompts/data.json"), "{}");
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
   );
   assert.equal(result.files.has("review/evidence.txt"), true);
@@ -161,7 +166,7 @@ test("preserves nested relative names, ignores unsupported/hidden files, rejects
   }
   await assert.rejects(
     discoverPrompts(
-      { directory: f.nested, worktree: f.project, host: opencode },
+      { directory: f.nested, worktree: f.project, host: worktreeHost },
       f.env,
     ),
     /escapes/,
@@ -183,7 +188,7 @@ test("reports the first failing entry in sorted order", async (t) => {
   }
   const discover = () =>
     discoverPrompts(
-      { directory: f.nested, worktree: f.project, host: opencode },
+      { directory: f.nested, worktree: f.project, host: worktreeHost },
       f.env,
     );
   await mkdir(join(prompts, "a", ...Array<string>(32).fill("d")), {
@@ -213,7 +218,10 @@ test("allows exactly 4096 entries and reports the limit before later failures", 
     OPENCODE_DISABLE_PROJECT_CONFIG: "true",
   };
   const discover = () =>
-    discoverPrompts({ directory: empty, worktree: empty, host: opencode }, env);
+    discoverPrompts(
+      { directory: empty, worktree: empty, host: worktreeHost },
+      env,
+    );
   const name = (index: number) => `${String(index).padStart(4, "0")}.md`;
   const discoveryEntryLimit = 4096;
   const entriesUsedByManyDirectoryItself = 1;
@@ -280,7 +288,7 @@ test("discovery overlaps a bounded number of path lookups", async (t) => {
   }
   const trace = traceLookups(t);
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
   );
   assert.equal(result.files.has("area-3/99.md"), true);
@@ -297,7 +305,7 @@ test(
     await symlink(review, join(review, "loop"));
     await assert.rejects(
       discoverPrompts(
-        { directory: f.nested, worktree: f.project, host: opencode },
+        { directory: f.nested, worktree: f.project, host: worktreeHost },
         f.env,
       ),
       /cycle or depth limit/,
@@ -364,7 +372,7 @@ test("keeps broken prompt-name symlinks as invalid entries and ignores other bro
     join(f.custom, "prompts/review/evidence.md"),
   );
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
   );
   assert.deepEqual(result.files.get("review/dangling.md"), {
@@ -401,7 +409,7 @@ test("skips broken prompts roots like absent ones", async (t) => {
     await createSymlinkOrSkip(t, looping, looping);
   }
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
   );
   assert.deepEqual(result.directories, f.roots);
@@ -428,7 +436,7 @@ test("reports a prompt entry removed during discovery as a discovery change", as
   });
   await assert.rejects(
     discoverPrompts(
-      { directory: f.nested, worktree: f.project, host: opencode },
+      { directory: f.nested, worktree: f.project, host: worktreeHost },
       f.env,
     ),
     { message: `Prompt discovery changed: ${entry}. Retry composition.` },
@@ -461,7 +469,7 @@ test("discovery resolves a bounded number of entries at a time and stops at the 
   const trace = traceLookups(t);
   await assert.rejects(
     discoverPrompts(
-      { directory: project, worktree: project, host: opencode },
+      { directory: project, worktree: project, host: worktreeHost },
       {
         XDG_CONFIG_HOME: join(root, "config"),
         OPENCODE_TEST_HOME: join(root, "home"),
@@ -492,7 +500,7 @@ test("checks ancestor roots together, keeping root order and the first failure i
   const context = {
     directory: join(root, "work", "a", "b"),
     worktree: join(root, "work"),
-    host: opencode,
+    host: worktreeHost,
   };
   const missing = join(root, "work", "a", ".opencode");
   const nearest = join(root, "work", "a", "b", ".opencode");
@@ -549,7 +557,7 @@ test("reports the ancestor limit only after every checked ancestor succeeds", as
     OPENCODE_TEST_HOME: "/home",
   };
   const directory = `/${Array.from({ length: 300 }, (_, index) => `d${index}`).join("/")}`;
-  const context = { directory, worktree: "/", host: opencode };
+  const context = { directory, worktree: "/", host: worktreeHost };
   const checked: string[] = [];
   const present = (path: string): Promise<boolean> => {
     checked.push(path);
@@ -599,7 +607,7 @@ test("lenient discovery leaves out unusable entries and keeps the rest", async (
   }
   const warnings: string[] = [];
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
     (warning) => warnings.push(warning),
   );
@@ -638,7 +646,7 @@ test("lenient discovery treats a prompts file as absent and reports unreadable d
   });
   const warnings: string[] = [];
   const result = await discoverPrompts(
-    { directory: f.nested, worktree: f.project, host: opencode },
+    { directory: f.nested, worktree: f.project, host: worktreeHost },
     f.env,
     (warning) => warnings.push(warning),
   );
@@ -676,7 +684,7 @@ test("lenient discovery stops at the entry limit with what it found", async (t) 
   }
   const warnings: string[] = [];
   const result = await discoverPrompts(
-    { directory: empty, worktree: empty, host: opencode },
+    { directory: empty, worktree: empty, host: worktreeHost },
     env,
     (warning) => warnings.push(warning),
   );
@@ -686,4 +694,160 @@ test("lenient discovery stops at the entry limit with what it found", async (t) 
   assert.deepEqual(warnings, [
     "The prompts directories have more than 4096 entries; later entries were ignored.",
   ]);
+});
+
+async function opencodeFixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "prompt-discovery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const global = join(root, "config/opencode");
+  const outer = join(root, "work");
+  const project = join(outer, "project");
+  const nested = join(project, "child");
+  const custom = join(root, "custom");
+  for (const dir of [
+    global,
+    custom,
+    join(outer, ".opencode"),
+    join(project, ".opencode"),
+    join(nested, ".opencode"),
+  ]) {
+    await mkdir(join(dir, "prompts"), { recursive: true });
+    await writeFile(join(dir, "prompts/evidence.md"), dir);
+  }
+  const env = { XDG_CONFIG_HOME: join(root, "config") };
+  // Directories above the fixture, such as the real home, are outside the test.
+  const within = (directories: string[]) =>
+    directories.filter((directory) => directory.startsWith(root));
+  return { root, global, outer, project, nested, custom, env, within };
+}
+
+test("OpenCode reads project directories up to the filesystem root, the nearest last, then the managed directory", async (t) => {
+  const f = await opencodeFixture(t);
+  const context = { directory: f.nested, worktree: f.project, host: opencode };
+  const directories = await discoveryDirectories(
+    context,
+    f.env,
+    undefined,
+    "linux",
+  );
+  assert.equal(directories[0], f.global);
+  assert.deepEqual(f.within(directories), [
+    f.global,
+    join(f.outer, ".opencode"),
+    join(f.project, ".opencode"),
+    join(f.nested, ".opencode"),
+  ]);
+  assert.equal(directories.at(-1), "/etc/opencode");
+  const result = await discoverPrompts(context, f.env);
+  assert.equal(
+    result.files.get("evidence.md")?.path,
+    join(f.nested, ".opencode/prompts/evidence.md"),
+    "the directory nearest the session wins, past the worktree",
+  );
+});
+
+test("OpenCode's custom config directory takes the global directory's place", async (t) => {
+  const f = await opencodeFixture(t);
+  const directories = await discoveryDirectories(
+    { directory: f.project, worktree: f.project, host: opencode },
+    { ...f.env, OPENCODE_CONFIG_DIR: f.custom },
+    undefined,
+    "linux",
+  );
+  assert.deepEqual(f.within(directories), [
+    f.custom,
+    join(f.outer, ".opencode"),
+    join(f.project, ".opencode"),
+  ]);
+});
+
+test("OpenCode has no separate home lookup", async (t) => {
+  const f = await opencodeFixture(t);
+  const home = join(f.root, "home");
+  await mkdir(join(home, ".opencode/prompts"), { recursive: true });
+  const directories = await discoveryDirectories(
+    { directory: f.project, worktree: f.project, host: opencode },
+    { ...f.env, OPENCODE_TEST_HOME: home },
+    undefined,
+    "linux",
+  );
+  assert.equal(directories.includes(join(home, ".opencode")), false);
+});
+
+test("either of OpenCode's project-disable variables skips project directories, and the first one set decides", async (t) => {
+  const f = await opencodeFixture(t);
+  const context = { directory: f.nested, worktree: f.project, host: opencode };
+  const directories = (environment: NodeJS.ProcessEnv) =>
+    discoveryDirectories(
+      context,
+      { ...f.env, ...environment },
+      undefined,
+      "linux",
+    );
+  for (const environment of [
+    { OPENCODE_CONFIG_PROJECT_DISABLE: "1" },
+    { OPENCODE_CONFIG_PROJECT_DISABLE: "TRUE" },
+    { OPENCODE_DISABLE_PROJECT_CONFIG: "true" },
+    {
+      OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+      OPENCODE_DISABLE_PROJECT_CONFIG: "0",
+    },
+  ]) {
+    assert.deepEqual(
+      await directories(environment),
+      [f.global, "/etc/opencode"],
+      JSON.stringify(environment),
+    );
+  }
+  for (const environment of [
+    { OPENCODE_CONFIG_PROJECT_DISABLE: "yes" },
+    // The newer variable is set, so the older one is not consulted.
+    {
+      OPENCODE_CONFIG_PROJECT_DISABLE: "0",
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    },
+  ]) {
+    assert.equal(
+      (await directories(environment)).includes(join(f.nested, ".opencode")),
+      true,
+      JSON.stringify(environment),
+    );
+  }
+});
+
+test("the managed directory follows the platform and is absent for hosts without one", () => {
+  assert.equal(systemDirectory(opencode, {}, "linux"), "/etc/opencode");
+  assert.equal(
+    systemDirectory(opencode, {}, "darwin"),
+    "/Library/Application Support/opencode",
+  );
+  assert.equal(
+    systemDirectory(opencode, { ProgramData: "D:\\Data" }, "win32"),
+    "D:\\Data\\opencode",
+  );
+  assert.equal(
+    systemDirectory(opencode, {}, "win32"),
+    "C:\\ProgramData\\opencode",
+  );
+  assert.equal(systemDirectory(worktreeHost, {}, "linux"), undefined);
+  assert.equal(systemDirectory(kilo, {}, "linux"), undefined);
+});
+
+test("prompts in the managed directory replace every other directory's", async (t) => {
+  const f = await opencodeFixture(t);
+  const managed = join(f.root, "managed");
+  await mkdir(join(managed, "prompts"), { recursive: true });
+  await writeFile(join(managed, "prompts/evidence.md"), "managed");
+  const host = {
+    ...opencode,
+    systemDirectory: { darwin: managed, linux: managed, windows: managed },
+  };
+  const result = await discoverPrompts(
+    { directory: f.nested, worktree: f.project, host },
+    f.env,
+  );
+  assert.equal(
+    result.files.get("evidence.md")?.path,
+    join(managed, "prompts/evidence.md"),
+  );
 });

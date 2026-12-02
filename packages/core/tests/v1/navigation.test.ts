@@ -4,8 +4,8 @@ import type {
   TuiDialogAlertProps,
   TuiDialogSelectProps,
   TuiPluginApi,
-} from "@opencode-ai/plugin/tui";
-import { dialogNavigation } from "../src/navigation.ts";
+} from "@kilocode/plugin/tui";
+import { dialogNavigation } from "../../src/v1/navigation.ts";
 
 type Dialog = TuiDialogSelectProps<string> | TuiDialogAlertProps;
 

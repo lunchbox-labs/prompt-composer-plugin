@@ -4,7 +4,6 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { discoverPrompts } from "../packages/core/src/discovery.ts";
 import { expandIncludes } from "../packages/core/src/includes.ts";
-import { compose } from "../packages/core/src/runtime.ts";
 import { hosts } from "./hosts.ts";
 
 for (const host of Object.values(hosts)) {
@@ -23,10 +22,11 @@ for (const host of Object.values(hosts)) {
         [host.profile.env.testHome]: resolve(examples, "empty-home"),
       },
     );
-    const { config: result, incomplete } = await compose(
-      { agent: { review: { prompt: body } } },
-      (text, consumer) =>
-        expandIncludes(text, inventory.files, undefined, consumer),
+    const composed = await expandIncludes(
+      body,
+      inventory.files,
+      undefined,
+      "agent review",
     );
     const [context, findings] = await Promise.all(
       ["context", "findings"].map((name) =>
@@ -46,7 +46,6 @@ for (const host of Object.values(hosts)) {
       .replace("{{include:review/context.md}}", () => context.trim())
       .replace("{{include:review/findings.md}}", () => findings.trim())
       .replace("{{include?:personal/review.md}}", "");
-    assert.deepEqual(incomplete, []);
-    assert.equal(result.agent!.review!.prompt, expected);
+    assert.equal(composed, expected);
   });
 }

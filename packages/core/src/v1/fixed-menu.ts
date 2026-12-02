@@ -1,7 +1,4 @@
-import type {
-  TuiDialogSelectProps,
-  TuiPluginApi,
-} from "@opencode-ai/plugin/tui";
+import type { TuiDialogSelectProps, TuiPluginApi } from "@kilocode/plugin/tui";
 
 /** Render small, fixed choices inside the host's existing dialog frame. */
 export async function createFixedMenu(api: TuiPluginApi) {

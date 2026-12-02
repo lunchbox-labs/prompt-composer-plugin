@@ -95,11 +95,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         host: [opencode, kilo]
         version: ["latest-compatible", "floor"]
-        composition: [standalone, config-first]
-        exclude:
-          # The config-only baseline is an OpenCode plugin, so Kilo runs standalone only.
-          - host: kilo
-            composition: config-first
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -107,7 +102,6 @@ jobs:
       # Each host reads only its own lane variable.
       OPENCODE_TEST_VERSION: ${{ matrix.version }}
       KILO_TEST_VERSION: ${{ matrix.version }}
-      CONFIG_COMPOSER_REF: 34c4e8491cd33ff9f7952623882a98738c6e752d
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -145,44 +139,4 @@ jobs:
             packages/*/node_modules
             !node_modules/@lunchbox-labs
           key: ${{ steps.dependencies.outputs.cache-primary-key }}
-      - name: Check out config-only compatibility baseline
-        if: matrix.composition != 'standalone'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          repository: lunchbox-labs/opencode-config-composer
-          ref: ${{ env.CONFIG_COMPOSER_REF }}
-          path: compatibility/config-composer
-          persist-credentials: false
-      - name: Restore the built config-only package
-        if: matrix.composition != 'standalone'
-        id: baseline
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            compatibility/config-composer/node_modules
-            compatibility/config-composer/dist
-          # The baseline is a fixed commit, so its install and build only change with
-          # the runner platform and Node version.
-          key: config-composer-baseline-${{ env.CONFIG_COMPOSER_REF }}-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}
-      - name: Build config-only package
-        if: matrix.composition != 'standalone' && steps.baseline.outputs.cache-hit != 'true'
-        working-directory: compatibility/config-composer
-        run: |
-          npm ci
-          npm run build
-      - name: Save the built config-only package
-        if: matrix.composition != 'standalone' && steps.baseline.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            compatibility/config-composer/node_modules
-            compatibility/config-composer/dist
-          key: ${{ steps.baseline.outputs.cache-primary-key }}
-      - name: Test standalone
-        if: matrix.composition == 'standalone'
-        run: npm run test:native
-      - name: Test coexistence
-        if: matrix.composition != 'standalone'
-        run: npm run test:native
-        env:
-          CONFIG_COMPOSER_DIR: ${{ github.workspace }}/compatibility/config-composer
+      - run: npm run test:native
