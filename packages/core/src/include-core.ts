@@ -38,8 +38,9 @@ export type SkippedInclude = (diagnostic: string) => void;
 
 /**
  * Expands text a user submitted rather than a prompt file an author wrote.
- * The text may hold pasted or generated content, so a failing include in
- * the text itself stays as written, where an authored prompt drops it, and
+ * The text may hold pasted or generated content, so an include in the
+ * text itself that fails, or is optional and absent, stays as written, where
+ * an authored prompt drops it, and
  * the size limit bounds what the includes add, whatever the size of the text.
  * Includes inside snippets behave as everywhere else.
  */
@@ -279,7 +280,7 @@ function* expand(
   const include = function* (
     marker: string,
     target: string | undefined,
-  ): Expanding<string> {
+  ): Expanding<string | undefined> {
     const optional = marker.startsWith("{{include?");
     if (target === undefined) {
       throw new SettingsError(
@@ -294,7 +295,7 @@ function* expand(
     }
     const loaded = yield* snippet(target, optional);
     if (loaded === undefined) {
-      return "";
+      return undefined;
     }
     if (stack.some((frame) => frame.path === loaded.path)) {
       throw new SettingsError(
@@ -359,7 +360,15 @@ function* expand(
       } else {
         reference = match.at(1);
         try {
-          replace(yield* include(marker, reference));
+          const included = yield* include(marker, reference);
+          if (included !== undefined) {
+            replace(included);
+          } else if (submitted === undefined) {
+            replace("");
+          } else {
+            // Absent and optional: text someone submitted keeps what it said.
+            append(marker);
+          }
         } catch (error) {
           if (
             context.skip === undefined ||

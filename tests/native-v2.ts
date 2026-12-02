@@ -431,6 +431,50 @@ test(
       afterPrompts.prompt.problems[0],
       /^Prompt "review\/absent\.md" does not exist .* The marker was left as written\.$/,
     );
+    // Attachment mentions after an expanded include still name their text.
+    const mentioning =
+      "See {{include:review/nested.txt}} in @note.txt with @review";
+    const mention = (text: string) => ({
+      start: mentioning.indexOf(text),
+      end: mentioning.indexOf(text) + text.length,
+      text,
+    });
+    const mentioned = (
+      (await api(`/api/session/${await session()}/prompt`, {
+        text: mentioning,
+        files: [
+          {
+            uri: `data:text/plain;base64,${Buffer.from("A note.\n").toString("base64")}`,
+            name: "note.txt",
+            mention: mention("@note.txt"),
+          },
+        ],
+        agents: [{ name: "review", mention: mention("@review") }],
+        resume: false,
+      })) as {
+        data: {
+          payload: {
+            text: string;
+            files?: { mention?: { start: number; end: number } }[];
+            agents?: { mention?: { start: number; end: number } }[];
+          };
+        };
+      }
+    ).data.payload;
+    assert.equal(mentioned.text, "See evidence in @note.txt with @review");
+    for (const [attachment, text] of [
+      [mentioned.files?.[0], "@note.txt"],
+      [mentioned.agents?.[0], "@review"],
+    ] as const) {
+      assert.equal(
+        mentioned.text.slice(
+          attachment?.mention?.start,
+          attachment?.mention?.end,
+        ),
+        text,
+        JSON.stringify(mentioned),
+      );
+    }
     // A command substitutes its arguments, then submits its template as a
     // prompt. It starts the agent, which stops for want of a model; the
     // message it received is stored either way.

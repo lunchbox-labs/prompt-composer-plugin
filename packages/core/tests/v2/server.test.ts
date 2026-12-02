@@ -8,6 +8,7 @@ import { opencode } from "../../src/host.ts";
 import { MAX_PROMPT_BYTES, MAX_SNIPPET_BYTES } from "../../src/include-core.ts";
 import {
   PLACEMENT_ATTEMPTS,
+  PLACEMENT_CONTEST_MS,
   PLACEMENT_MOVES,
   PLACEMENT_WINDOW_MS,
   createServer,
@@ -159,20 +160,42 @@ test("an include that fails in a prompt stays as written and is reported to the 
     status.prompt.problems[1],
     /^Prompt includes require a safe relative \.md or \.txt file path\..* The marker was left as written\.$/,
   );
+  // They are the latest prompt's problems, so a prompt without any ends them.
+  await f.host.prompt("Nothing to expand");
+  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+});
+
+test("in a prompt, an absent optional include stays as written and says nothing", async (t) => {
+  const f = await fixture(t);
+  await f.snippet("present.md", "Present");
+  f.loadAgent("review", "Agent {{include?:absent.md}}end");
+  await f.start();
+  const pasted = "A {{include?:absent.md}}B {{include?:present.md}}";
+  assert.equal(
+    await f.host.prompt(pasted),
+    "A {{include?:absent.md}}B Present",
+  );
+  assert.equal(f.host.notices.length, 0);
+  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+  // A prompt file an author wrote still loses it.
+  assert.equal(f.host.systems().review, "Agent end");
 });
 
 test("in a prompt, an absent optional include and a failing include inside a snippet expand to nothing", async (t) => {
   const f = await fixture(t);
-  await f.snippet("outer.md", "Outer {{include:missing.md}}end");
+  await f.snippet(
+    "outer.md",
+    "Outer {{include?:absent.md}}{{include:missing.md}}end",
+  );
   await f.start();
   assert.equal(
-    await f.host.prompt("A {{include?:absent.md}}B {{include:outer.md}}"),
+    await f.host.prompt("A B {{include:outer.md}}"),
     "A B Outer end",
   );
   assert.equal(f.host.notices.length, 1);
   assert.match(
     f.host.notices[0].message,
-    /Prompt "missing\.md" does not exist in the discovered prompts directories\. In "outer\.md" at 1:7\. Include chain: "outer\.md" -> "missing\.md"\. Write/,
+    /Prompt "missing\.md" does not exist in the discovered prompts directories\. In "outer\.md" at 1:29\. Include chain: "outer\.md" -> "missing\.md"\. Write/,
   );
 });
 
@@ -451,7 +474,7 @@ test("a transform that keeps being overtaken stops moving, reports it and moves 
     {
       variant: "warning",
       message:
-        'Another plugin changes agent prompts after Prompt Composer, so includes were not expanded in "review".',
+        'Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It moved behind the change 3 times in 10 seconds and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.',
     },
   ]);
   assert.deepEqual(f.host.notices, notices);
@@ -478,7 +501,7 @@ test("a change to the loaded plugins lets an overtaken transform move again at o
   }
   assert.match(
     (await f.host.status()).notices[0].message,
-    /^Another plugin changes skills after Prompt Composer/,
+    /^Includes were not expanded in "verify", because skills keep changing/,
   );
   f.host.emit("plugin.updated");
   await until(
@@ -696,7 +719,7 @@ test("a transform that cannot be registered again stays where it is and is moved
     {
       variant: "warning",
       message:
-        "Prompt Composer could not move behind another plugin that changes agent prompts, so includes it adds are not expanded. The move is tried again at the next check. The transform was not registered.",
+        "Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The move is tried again at the next check. The transform was not registered.",
     },
   ]);
   assert.equal(f.host.agents.disposed, 0);
@@ -769,7 +792,7 @@ test("updates from another location are ignored", async (t) => {
   assert.equal(f.host.systems().review, "{{include:body.md}}");
 });
 
-test("a transform stops moving for good after the limit and says so once", async (t) => {
+test("a contest that outlasts the short window stops for the longer one and then resumes", async (t) => {
   const f = await fixture(t);
   await f.snippet("body.md", "Evidence");
   await f.start();
@@ -784,28 +807,89 @@ test("a transform stops moving for good after the limit and says so once", async
     overtake = f.loadAgent("review", "{{include:body.md}}");
     f.clock.now += PLACEMENT_WINDOW_MS;
   }
-  const { notices } = await f.host.status();
-  assert.deepEqual(notices, [
-    {
-      variant: "warning",
-      message: `Another plugin changes agent prompts after Prompt Composer, so includes were not expanded in "review". Prompt Composer moved behind it ${PLACEMENT_MOVES} times and no longer does.`,
-    },
-  ]);
-  const sent = f.host.notices.filter((notice) =>
-    notice.message.includes("no longer does"),
-  );
-  assert.equal(sent.length, 1);
+  const held = {
+    variant: "warning",
+    message: `Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It moved behind the change ${PLACEMENT_MOVES} times in 5 minutes and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.`,
+  };
+  assert.deepEqual((await f.host.status()).notices, [held]);
 
+  // The short window passing changes nothing, and the notice is sent once.
   f.clock.now += PLACEMENT_WINDOW_MS;
-  f.host.emit("plugin.updated");
+  f.host.emit("agent.updated");
   await f.host.status();
   assert.equal(f.host.agents.registered, 1 + PLACEMENT_MOVES);
   assert.equal(f.host.agents.transforms.length, 2);
-  assert.equal(
-    f.host.notices.filter((notice) => notice.message.includes("no longer does"))
-      .length,
-    1,
-  );
+  assert.deepEqual(f.host.notices, [held]);
+
+  f.clock.now += PLACEMENT_CONTEST_MS;
+  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+  assert.equal(f.host.agents.registered, 2 + PLACEMENT_MOVES);
+  assert.equal(f.host.systems().review, "Evidence");
+});
+
+test("plugins the host reloads now and then never end composition", async (t) => {
+  const f = await fixture(t);
+  await f.snippet("body.md", "Evidence");
+  await f.start();
+  let reloaded = f.loadAgent("review", "{{include:body.md}}");
+  // A reload of the plugins listed later registers the host's transforms
+  // again behind this one, and only the agents are reported as updated.
+  for (let reload = 1; reload <= 3 * PLACEMENT_MOVES; reload++) {
+    f.clock.now += 60_000;
+    reloaded();
+    reloaded = f.loadAgent("review", "{{include:body.md}}");
+    await until(
+      () => f.host.systems().review === "Evidence",
+      `the agent is composed after reload ${reload}`,
+    );
+    await f.host.status();
+  }
+  assert.deepEqual(f.host.notices, []);
+  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+});
+
+test("a change of the host's plugins starts both limits again", async (t) => {
+  const f = await fixture(t);
+  await f.snippet("body.md", "Evidence");
+  await f.start();
+  let reactivated = f.loadAgent("review", "{{include:body.md}}");
+  for (let change = 1; change <= PLACEMENT_MOVES + 3; change++) {
+    reactivated();
+    reactivated = f.loadAgent("review", "{{include:body.md}}");
+    f.host.emit("plugin.updated");
+    await until(
+      () => f.host.systems().review === "Evidence",
+      `the agent is composed after plugin change ${change}`,
+    );
+    await f.host.status();
+  }
+  assert.ok(f.host.agents.registered > 1 + PLACEMENT_MOVES);
+  assert.deepEqual(f.host.notices, []);
+  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+});
+
+test("a move that keeps failing until the limit is not announced as tried again", async (t) => {
+  const f = await fixture(t);
+  await f.snippet("body.md", "Evidence");
+  await f.start();
+  await f.host.status();
+  f.host.agents.rejectRegister = PLACEMENT_ATTEMPTS;
+  f.loadAgent("review", "{{include:body.md}}");
+  for (let attempt = 0; attempt <= PLACEMENT_ATTEMPTS; attempt++) {
+    await f.host.status();
+  }
+  assert.equal(f.host.agents.rejectRegister, 0);
+  assert.deepEqual((await f.host.status()).notices, [
+    {
+      variant: "warning",
+      message:
+        'Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The transform was not registered. Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It moved behind the change 3 times in 10 seconds and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.',
+    },
+  ]);
+
+  f.clock.now += PLACEMENT_WINDOW_MS;
+  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+  assert.equal(f.host.systems().review, "Evidence");
 });
 
 test("cleanup during a check leaves the transform where it is", async (t) => {
@@ -853,11 +937,44 @@ test("a prompt does not wait for prompt files that take too long to read", async
     },
   ]);
 
-  // The read that was still running is the one the next prompt waits for.
+  // The read that was still running is used once it has finished, and only
+  // the check after that reads the files again.
   lookup.held = undefined;
   release();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await f.snippet("body.md", "Third");
   assert.equal(await f.host.prompt("{{include:body.md}}"), "Second");
+  assert.equal(await f.host.prompt("{{include:body.md}}"), "Third");
   assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
+});
+
+test("prompt files that are never read hold only the first prompt", async (t) => {
+  const f = await fixture(t, { refreshTimeoutMs: 1000 });
+  await f.snippet("body.md", "First");
+  const lookup = denyProjectLookup(t, f.project);
+  lookup.denied = false;
+  await f.start();
+  let release = () => {};
+  lookup.held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  t.after(() => release());
+  assert.equal(await f.host.prompt("{{include:body.md}}"), "First");
+  assert.equal(f.host.notices.length, 1);
+
+  const before = performance.now();
+  assert.equal(await f.host.prompt("{{include:body.md}}"), "First");
+  await f.host.status();
+  assert.ok(
+    performance.now() - before < 700,
+    "a read a check gave up on is not waited for again",
+  );
+  // The standing notice is the same one, so it is not sent again.
+  assert.equal(f.host.notices.length, 1);
+  assert.match(
+    (await f.host.status()).notices[0].message,
+    /^Prompt files took more than 1 seconds to read/,
+  );
 });
 
 test("placeholders and shell syntax inside a snippet are sent as written", async (t) => {

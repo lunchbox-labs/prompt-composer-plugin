@@ -33,11 +33,18 @@ type Registration = Awaited<ReturnType<Context["agent"]["transform"]>>;
 export const PLACEMENT_ATTEMPTS = 3;
 export const PLACEMENT_WINDOW_MS = 10_000;
 /**
- * How many times a transform is moved in all while the plugin is loaded.
- * Another plugin that also insists on running last would otherwise be
- * answered with a few more moves in every window, without end.
+ * How many times a transform is moved within the longer window. Another
+ * plugin that also insists on running last answers every move at once, so a
+ * contest uses these up at the pace of the short window, in under a minute,
+ * and is then held to this many rebuilds per window instead of three every
+ * ten seconds without end. The host itself also causes moves, one each time
+ * it reloads the plugins listed after this one, such as a local plugin whose
+ * source was saved, and publishes nothing that tells the two apart. Five
+ * minutes keeps that case rare, a save every 25 seconds throughout, and lets
+ * it recover by itself, where a count since setup would end composition.
  */
 export const PLACEMENT_MOVES = 12;
+export const PLACEMENT_CONTEST_MS = 5 * 60_000;
 /** How long a prompt waits for prompt files to be read again. */
 export const REFRESH_TIMEOUT_MS = 5000;
 
@@ -128,6 +135,14 @@ interface Pass {
   failure?: string;
 }
 
+/** A read of the prompt files, kept until a check has used its result. */
+interface Capture {
+  result: Promise<CapturedSnippets>;
+  settled: boolean;
+  /** A check stopped waiting for it, so no later check waits for it again. */
+  late: boolean;
+}
+
 /**
  * One transformable domain. Its transform composes whatever earlier
  * transforms loaded, so it must run after the host's own config transforms,
@@ -145,10 +160,10 @@ interface Domain {
    * the older one.
    */
   active: object | undefined;
-  /** When the transform was last moved, oldest first, within the current window. */
+  /** When the transform was moved, oldest first, within the longer window. */
   moves: number[];
-  /** How many times the transform was moved since the plugin loaded. */
-  moved: number;
+  /** Which limit keeps the transform where it is while `unplaced` has entries. */
+  limit: "window" | "contest";
   /** Entries whose includes stay unexpanded because the transform is no longer moved. */
   unplaced: string[];
   /** Why the last move failed, until a later check finds the transform in place. */
@@ -213,7 +228,7 @@ async function startComposer(
   );
   let snippets: CapturedSnippets | undefined;
   let captureProblem: string | undefined;
-  let capturing: Promise<CapturedSnippets> | undefined;
+  let capturing: Capture | undefined;
   let digest: string | undefined;
   let promptProblems: PromptProblems | undefined;
   let published: string | undefined;
@@ -227,7 +242,7 @@ async function startComposer(
     registration: undefined,
     active: undefined,
     moves: [],
-    moved: 0,
+    limit: "window",
     unplaced: [],
     transform: (token) =>
       context.agent.transform((editor) => {
@@ -261,7 +276,7 @@ async function startComposer(
     registration: undefined,
     active: undefined,
     moves: [],
-    moved: 0,
+    limit: "window",
     unplaced: [],
     transform: (token) =>
       context.skill.transform((editor) => {
@@ -341,18 +356,21 @@ async function startComposer(
       );
     }
     for (const domain of domains) {
+      const held = domain.unplaced.length > 0;
       if (domain.moveFailure !== undefined) {
         add(
-          `Prompt Composer could not move behind another plugin that changes ${domain.label}, so includes it adds are not expanded. The move is tried again at the next check. ${domain.moveFailure}`,
+          `Prompt Composer could not move behind a later change to ${domain.label}, so includes it adds are not expanded.${
+            held ? "" : " The move is tried again at the next check."
+          } ${domain.moveFailure}`,
         );
       }
-      if (domain.unplaced.length > 0) {
+      if (held) {
+        const [moves, span] =
+          domain.limit === "contest"
+            ? [PLACEMENT_MOVES, `${PLACEMENT_CONTEST_MS / 60_000} minutes`]
+            : [PLACEMENT_ATTEMPTS, `${PLACEMENT_WINDOW_MS / 1000} seconds`];
         add(
-          `Another plugin changes ${domain.label} after Prompt Composer, so includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}.${
-            domain.moved >= PLACEMENT_MOVES
-              ? ` Prompt Composer moved behind it ${PLACEMENT_MOVES} times and no longer does.`
-              : ""
-          }`,
+          `Includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}, because ${domain.label} keep changing after Prompt Composer has expanded them. It moved behind the change ${moves} times in ${span} and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.`,
         );
       }
     }
@@ -382,17 +400,22 @@ async function startComposer(
     }
   };
 
-  /** One capture at a time: a slow one is waited for again instead of repeated. */
-  const capture = (): Promise<CapturedSnippets> => {
+  /**
+   * One capture at a time. It is kept until a check has used its result, so
+   * one that settles after a check gave up on it serves the next check.
+   */
+  const capture = (): Capture => {
     if (capturing === undefined) {
-      const started = captureSnippets(discovery, environment, RETRY_ADVICE);
-      capturing = started;
-      const finished = () => {
-        if (capturing === started) {
-          capturing = undefined;
-        }
+      const started: Capture = {
+        result: captureSnippets(discovery, environment, RETRY_ADVICE),
+        settled: false,
+        late: false,
       };
-      started.then(finished, finished);
+      const settled = () => {
+        started.settled = true;
+      };
+      started.result.then(settled, settled);
+      capturing = started;
     }
     return capturing;
   };
@@ -402,19 +425,30 @@ async function startComposer(
       snippets === undefined
         ? `${reason}, so no includes were expanded; agents, commands and skills keep their native text. ${RETRY_ADVICE}`
         : `${reason}, so the snippets that loaded last are still used. ${RETRY_ADVICE}`;
+    const slow = () =>
+      unusable(
+        `Prompt files took more than ${refreshTimeoutMs / 1000} seconds to read`,
+      );
+    const current = capture();
     let captured: CapturedSnippets;
     let capturedDigest: string;
     let timer: NodeJS.Timeout | undefined;
+    let used = true;
     try {
-      const late = new Promise<undefined>((resolve) => {
-        timer = setTimeout(resolve, refreshTimeoutMs, undefined);
-      });
-      const result = await Promise.race([capture(), late]);
+      // A capture a check already gave up on is not waited for a second
+      // time: it is used once it has settled and reported until then.
+      const late = current.late
+        ? Promise.resolve(undefined)
+        : new Promise<undefined>((resolve) => {
+            timer = setTimeout(resolve, refreshTimeoutMs, undefined);
+          });
+      const result = current.settled
+        ? await current.result
+        : await Promise.race([current.result, late]);
       if (result === undefined) {
-        // The capture keeps running; the next check waits for it again.
-        captureProblem = unusable(
-          `Prompt files took more than ${refreshTimeoutMs / 1000} seconds to read`,
-        );
+        used = false;
+        current.late = true;
+        captureProblem = slow();
         return;
       }
       captured = result;
@@ -427,6 +461,9 @@ async function startComposer(
       return;
     } finally {
       clearTimeout(timer);
+      if (used && capturing === current) {
+        capturing = undefined;
+      }
     }
     captureProblem = undefined;
     if (capturedDigest === digest) {
@@ -458,8 +495,9 @@ async function startComposer(
   /**
    * Checks that nothing put include markers into the domain after its
    * transform ran, and moves the transform to the end when something did.
-   * Moves are limited per window so that two plugins which both insist on
-   * running last cannot keep rebuilding the domain.
+   * Moves are limited per window, a short and a longer one, so that two
+   * plugins which both insist on running last cannot keep rebuilding the
+   * domain.
    */
   const verifyPlacement = async (domain: Domain): Promise<void> => {
     while (domain.registration !== undefined && !stopped()) {
@@ -480,17 +518,20 @@ async function startComposer(
         domain.moveFailure = undefined;
         return;
       }
+      const contestStart = now() - PLACEMENT_CONTEST_MS;
       const windowStart = now() - PLACEMENT_WINDOW_MS;
-      domain.moves = domain.moves.filter((moved) => moved > windowStart);
+      domain.moves = domain.moves.filter((moved) => moved > contestStart);
+      const recent = domain.moves.filter((moved) => moved > windowStart);
       if (
-        domain.moves.length >= PLACEMENT_ATTEMPTS ||
-        domain.moved >= PLACEMENT_MOVES
+        domain.moves.length >= PLACEMENT_MOVES ||
+        recent.length >= PLACEMENT_ATTEMPTS
       ) {
+        domain.limit =
+          domain.moves.length >= PLACEMENT_MOVES ? "contest" : "window";
         domain.unplaced = misplaced.map(({ id }) => id);
         return;
       }
       domain.moves.push(now());
-      domain.moved += 1;
       const previous = domain.registration;
       // Registered before the earlier one is disposed, so the host never
       // rebuilds the domain without a transform that composes. The earlier
@@ -547,6 +588,8 @@ async function startComposer(
       }
       for (const domain of domains) {
         if (check.retryPlacement === true) {
+          // The set of plugins changed, which is how a contest with one of
+          // them ends, and the host registers its own transforms again.
           domain.moves = [];
         }
         await verifyPlacement(domain);
@@ -593,6 +636,8 @@ async function startComposer(
 
   await context.session.hook("prompt", async (event) => {
     await settle({ refresh: true });
+    // The problems listed in the viewer are those of the latest prompt.
+    promptProblems = undefined;
     const expand = snippets?.expandLoaded;
     const submitted = event.prompt.text;
     if (expand === undefined || !hasIncludeMarker(submitted)) {

@@ -50,10 +50,35 @@ const nextTurn = () =>
     setTimeout(resolve, 0);
   });
 
-const shortened = (message: string): string =>
-  message.length > MAX_TOAST_LENGTH
-    ? `${message.slice(0, MAX_TOAST_LENGTH - 1)}…`
-    : message;
+const SEPARATOR = "\n\n";
+const PROBLEMS_POINTER = "/view-prompts lists every problem under Problems.";
+
+/**
+ * The text of one toast for the notices it holds. Together they take no more
+ * room than one notice may; what was cut is listed in the viewer.
+ */
+function toastText(messages: readonly string[]): string {
+  const whole = messages.join(SEPARATOR);
+  if (whole.length <= MAX_TOAST_LENGTH) {
+    return whole;
+  }
+  let room =
+    MAX_TOAST_LENGTH -
+    PROBLEMS_POINTER.length -
+    SEPARATOR.length * messages.length;
+  // The shortest first, so room a short notice leaves goes to the longer ones.
+  const order = messages
+    .map((message, index) => ({ message, index }))
+    .sort((left, right) => left.message.length - right.message.length);
+  const cut: string[] = [];
+  for (const [position, { message, index }] of order.entries()) {
+    const share = Math.floor(room / (order.length - position));
+    cut[index] =
+      message.length > share ? `${message.slice(0, share - 1)}…` : message;
+    room -= cut[index].length;
+  }
+  return [...cut, PROBLEMS_POINTER].join(SEPARATOR);
+}
 
 const listed = (problems: readonly string[]): string =>
   problems.map((problem) => `- ${problem}`).join("\n\n");
@@ -67,7 +92,7 @@ function problemsText(status: Status): string {
   ];
   if (status.prompt !== undefined) {
     sections.push(
-      `The last submitted prompt with a problem (${new Date(status.prompt.at).toLocaleTimeString()})\n\n${listed(status.prompt.problems)}`,
+      `The last submitted prompt (${new Date(status.prompt.at).toLocaleString()})\n\n${listed(status.prompt.problems)}`,
     );
   }
   return sections.join("\n\n");
@@ -107,7 +132,7 @@ async function startTui(
     showing = { until: now() + NOTICE_DURATION_MS, notices: current };
     toast.show({
       title: "Prompt Composer",
-      message: current.map(({ message }) => shortened(message)).join("\n\n"),
+      message: toastText(current.map(({ message }) => message)),
       variant: current.some(({ variant }) => variant === "error")
         ? "error"
         : "warning",
@@ -154,7 +179,11 @@ async function startTui(
     commands: PAGING_KEYS.map((key) => ({
       bind: key,
       run: () => {
-        const bound = paging?.keys.find((entry) => entry.key === key);
+        // A view that is gone no longer takes keys, whoever removed it.
+        const bound =
+          paging === undefined || paging.scroll.isDestroyed
+            ? undefined
+            : paging.keys.find((entry) => entry.key === key);
         if (bound === undefined) {
           return false;
         }

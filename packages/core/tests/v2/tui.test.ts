@@ -173,7 +173,7 @@ test("the viewer lists every current problem and the last prompt's in full", asy
       "Current problems",
       '- In agent "review": Prompt "a.md" does not exist.',
       '- In agent "review": Prompt "b.md" does not exist.',
-      `The last submitted prompt with a problem (${new Date(at).toLocaleTimeString()})`,
+      `The last submitted prompt (${new Date(at).toLocaleString()})`,
       '- Prompt "c.md" does not exist.',
     ].join("\n\n"),
   );
@@ -389,6 +389,13 @@ test("paging keys scroll the open view and pass through otherwise", async (t) =>
   await shows("Loaded agent prompts");
   await until(() => tui.mode === "modal", "the dialog mode is active");
   assert.equal(tui.press("pagedown"), "passed");
+
+  // A scroll box the host removed while its view is still open takes no key.
+  tui.pick("Agent: build");
+  await shows("Agent: build");
+  assert.equal(tui.press("pagedown"), "handled");
+  tui.destroyScroll();
+  assert.equal(tui.press("pagedown"), "passed");
 });
 
 test("standing notices are shown at start and after a reconnect, once each", async (t) => {
@@ -506,7 +513,26 @@ test("a long notice is cut to fit a toast", async (t) => {
   const { tui } = await started(t);
   tui.notify({ variant: "warning", message: "x".repeat(2000) }, here);
   assert.equal(tui.toasts[0].message.length, 600);
-  assert.ok(tui.toasts[0].message.endsWith("…"));
+  assert.match(
+    tui.toasts[0].message,
+    /^x+…\n\n\/view-prompts lists every problem under Problems\.$/,
+  );
+});
+
+test("notices shown together take no more room than one", async (t) => {
+  const { tui } = await started(t);
+  tui.notify({ variant: "warning", message: "a".repeat(500) }, here);
+  assert.equal(tui.toasts.at(-1)?.message, "a".repeat(500));
+  tui.notify({ variant: "warning", message: "Short." }, here);
+  tui.notify({ variant: "warning", message: "c".repeat(500) }, here);
+  const message = tui.toasts.at(-1)?.message ?? "";
+  assert.equal(message.length, 600);
+  // The short notice is whole, the long ones share what is left, and the
+  // viewer is named for the rest.
+  assert.match(
+    message,
+    /^a{260,}…\n\nShort\.\n\nc{260,}…\n\n\/view-prompts lists every problem under Problems\.$/,
+  );
 });
 
 test("cleanup stops listening and ends an open view", async (t) => {

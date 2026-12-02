@@ -336,6 +336,13 @@ export function fakeTui(options: FakeTuiOptions = {}) {
       }
       return "unbound";
     },
+    /** Removes the open view's scroll box, as a host that tears a dialog down. */
+    destroyScroll() {
+      const dialog = open?.dialog;
+      if (dialog?.kind === "view") {
+        scrollOf(dialog.element).destroyRecursively();
+      }
+    },
     scrolled() {
       const dialog = open?.dialog;
       return dialog?.kind === "view" ? scrollOf(dialog.element).scrolled : [];
