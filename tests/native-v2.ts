@@ -185,6 +185,7 @@ test(
       join(project, configDirectory, "prompts/review"),
       join(project, configDirectory, "agents"),
       join(project, configDirectory, "skills/evidence"),
+      join(project, configDirectory, "commands"),
       join(shared, "prompts/review"),
     ]) {
       await mkdir(path, { recursive: true });
@@ -208,6 +209,10 @@ test(
     await writeFile(
       join(project, configDirectory, "skills/evidence/SKILL.md"),
       "---\nname: evidence\ndescription: Evidence checklist\n---\nSkill {{include:review/body.md}}",
+    );
+    await writeFile(
+      join(project, configDirectory, "commands/check.md"),
+      "---\ndescription: Check something\n---\nCheck {{include:review/nested.txt}} for $ARGUMENTS",
     );
     await writeFile(
       join(shared, host.configFile),
@@ -293,7 +298,7 @@ test(
         response.ok,
         `${path}: ${await response.clone().text()}\n${logs}`,
       );
-      return response.json();
+      return response.status === 204 ? undefined : response.json();
     }
     const agents = async () =>
       Object.fromEntries(
@@ -314,9 +319,51 @@ test(
     const status = async () =>
       (
         (await api("/api/rpc/prompt-composer/status", { input: {} })) as {
-          output: { notices: { variant: string; message: string }[] };
+          output: {
+            notices: { variant: string; message: string }[];
+            problems: string[];
+            prompt?: { at: number; problems: string[] };
+          };
         }
       ).output;
+    const session = async () =>
+      (
+        (await api("/api/session", { location: { directory: project } })) as {
+          data: { id: string };
+        }
+      ).data.id;
+    /**
+     * Admits a prompt without starting the agent, so no model is needed, and
+     * returns the text the session received.
+     */
+    const admitted = async (sessionID: string, text: string) =>
+      (
+        (await api(`/api/session/${sessionID}/prompt`, {
+          text,
+          resume: false,
+        })) as { data: { payload: { text: string } } }
+      ).data.payload.text;
+    /** The user messages of a session, delivered or still waiting in its inbox. */
+    const submitted = async (sessionID: string) => [
+      ...(
+        (await api(`/api/session/${sessionID}/inbox`)) as {
+          data: { type: string; payload?: { text?: string } }[];
+        }
+      ).data.flatMap((item) =>
+        item.type === "user" && item.payload?.text !== undefined
+          ? [item.payload.text]
+          : [],
+      ),
+      ...(
+        (await api(`/api/session/${sessionID}/message`)) as {
+          data: { type: string; text?: string }[];
+        }
+      ).data.flatMap((message) =>
+        message.type === "user" && message.text !== undefined
+          ? [message.text]
+          : [],
+      ),
+    ];
     /** The plugin moves its transforms behind the host's own after it loads. */
     async function eventually<Value>(
       read: () => Promise<Value>,
@@ -356,11 +403,54 @@ test(
       "The evidence skill was not composed",
     );
     assert.equal(loadedSkills.evidence, "Skill Project evidence");
-    assert.deepEqual(await status(), { notices: [] });
+    assert.deepEqual(await status(), { notices: [], problems: [] });
+
+    // Submitted prompts pass the plugin's prompt hook when they are admitted.
+    const typed = await session();
+    assert.equal(
+      await admitted(typed, "Typed {{include:review/nested.txt}} here"),
+      "Typed evidence here",
+    );
+    assert.equal(
+      await admitted(typed, "Send \\{{include:review/nested.txt}} as written"),
+      "Send {{include:review/nested.txt}} as written",
+    );
+    assert.equal(
+      await admitted(typed, "Keep {{include:review/absent.md}} here"),
+      "Keep {{include:review/absent.md}} here",
+    );
+    assert.deepEqual(await submitted(typed), [
+      "Typed evidence here",
+      "Send {{include:review/nested.txt}} as written",
+      "Keep {{include:review/absent.md}} here",
+    ]);
+    const afterPrompts = await status();
+    assert.deepEqual(afterPrompts.notices, []);
+    assert.equal(afterPrompts.prompt?.problems.length, 1, logs);
+    assert.match(
+      afterPrompts.prompt.problems[0],
+      /^Prompt "review\/absent\.md" does not exist .* The marker was left as written\.$/,
+    );
+    // A command substitutes its arguments, then submits its template as a
+    // prompt. It starts the agent, which stops for want of a model; the
+    // message it received is stored either way.
+    const commanded = await session();
+    await api(`/api/session/${commanded}/command`, {
+      name: "check",
+      text: "the diff",
+    });
+    assert.deepEqual(
+      await eventually(
+        () => submitted(commanded),
+        (texts) => texts.length > 0,
+        "The command's prompt was not admitted",
+      ),
+      ["Check evidence for the diff"],
+    );
 
     // The status call reads prompt files again, as a submitted prompt does.
     await writeFile(bodyPath, "Edited");
-    assert.deepEqual(await status(), { notices: [] });
+    assert.deepEqual((await status()).notices, []);
     assert.equal(
       (await agents()).review,
       "Use evidence.\n\nReview Edited\n\nGlobal only\n",

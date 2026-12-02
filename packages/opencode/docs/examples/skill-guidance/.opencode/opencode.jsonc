@@ -1,0 +1,3 @@
+{
+  "plugins": ["@lunchbox-labs/opencode-prompt-composer"]
+}
