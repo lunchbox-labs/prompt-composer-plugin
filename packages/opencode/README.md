@@ -30,7 +30,7 @@ Review the supplied changes.
 Distinguish observed behavior from assumptions.
 ```
 
-Use `{{include?:personal/review.md}}` for an include that may be absent, and run `/view-prompts` to read the loaded agent prompts and skills. A command's includes expand in the prompt it submits, and so do includes in a prompt you type. Edited snippets are read again at the next prompt, without a restart. A problem with an include shows a warning toast and never stops a prompt from loading; [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage#problems) describes what is kept.
+Use `{{include?:personal/review.md}}` for an include that may be absent, and run `/view-prompts` to read the loaded agent prompts and skills. A command's includes expand in the prompt it submits, and so do includes in a prompt you type or paste; write `\{{include:review.md}}` to send a marker as written. Edited snippets are read again at the next prompt, without a restart. A problem with an include shows a warning toast and never stops a prompt from loading; `/view-prompts` lists every current problem, and [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage#problems) describes what is kept.
 
 ## Documentation
 

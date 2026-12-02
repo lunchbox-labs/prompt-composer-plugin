@@ -2,7 +2,7 @@
 
 Share reusable prompt text across native Kilo CLI agents, commands and on-demand skills with explicit inline includes.
 
-Requires Node **22.18+**. Tested with Kilo CLI **7.8.x**, starting at **7.8.27**.
+Requires Node **22.18+**. Tested with Kilo CLI **7.8.x**, starting at **7.8.27**. Version 1.0 changes nothing for Kilo CLI; the version number follows the OpenCode package, which moved to OpenCode 2.
 
 ## Install
 
@@ -30,7 +30,7 @@ Review the supplied changes.
 Distinguish observed behavior from assumptions.
 ```
 
-Use `{{include?:personal/review.md}}` for an include that may be absent, and run `/view-prompts` to read the loaded agent and command text. Restart the Kilo server after editing snippets. A problem with an include shows a warning toast and never stops a prompt from loading; [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage#snippet-lifetime) describes what is kept.
+Use `{{include?:personal/review.md}}` for an include that may be absent, and run `/view-prompts` to read the loaded agent and command text. Restart the Kilo server after editing snippets. A problem with an include shows a warning toast and never stops a prompt from loading; [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage#problems) describes what is kept.
 
 ## Documentation
 

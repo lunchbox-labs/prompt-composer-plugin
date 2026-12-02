@@ -7,7 +7,7 @@ Share reusable text across native agents, commands and on-demand skills with exp
 | OpenCode | `@lunchbox-labs/opencode-prompt-composer` | [npm](https://www.npmjs.com/package/@lunchbox-labs/opencode-prompt-composer?activeTab=versions) |
 | Kilo CLI | `@lunchbox-labs/kilo-prompt-composer` | [npm](https://www.npmjs.com/package/@lunchbox-labs/kilo-prompt-composer?activeTab=versions) |
 
-Both packages share include syntax, discovery rules and limits, and are released together at one version. OpenCode 2 and Kilo CLI have different plugin APIs, so where and when includes expand differs between them; [Usage](Usage#host-differences) lists the differences.
+Both packages share include syntax, snippet path rules and limits, and are released together at one version. Each reads its own host's directories in that host's order, as [Discovery](Discovery) lists. OpenCode 2 and Kilo CLI have different plugin APIs, so where and when includes expand differs between them; [Usage](Usage#host-differences) summarizes the differences.
 
 ## User documentation
 

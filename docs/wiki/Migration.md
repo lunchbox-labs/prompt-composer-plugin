@@ -6,14 +6,20 @@ Version 1.0 of the OpenCode package requires OpenCode 2; 0.3.x is the last relea
 
 What changes for an existing setup:
 
-- **Registration**: add the package to `plugins` in `opencode.jsonc` and remove its `tui.jsonc` entry. One entry loads the server part and the prompt viewer.
-- **Commands**: a command's includes expand in the prompt it submits. Includes in typed prompts, command arguments and a command's shell output expand too; escape a marker with a backslash to send it as written.
-- **Skills**: includes expand in the loaded skill, so `@skill-id` mentions receive composed text as the `skill` tool does. Skills whose body OpenCode fetches on use are not composed.
+- **Registration**: rename `plugin` to `plugins` in `opencode.jsonc` and keep the package's entry there; that one entry loads the server part and the prompt viewer. OpenCode 2 does not read `tui.jsonc`. It copies the `plugin` entries of a global `tui.json` into `~/.config/opencode/cli.json`, so remove Prompt Composer's entry from `cli.json` if it is there.
+- **Version**: an entry without a version stays on the version that is installed. Run `opencode plugin update @lunchbox-labs/opencode-prompt-composer` to get 1.0. To stay on OpenCode 1, pin the entry to `@lunchbox-labs/opencode-prompt-composer@0.3`.
+- **Commands**: a command's includes expand in the prompt it submits. So do includes in typed and pasted prompts, in command arguments and shell output, and in prompts given to subagents; [Usage](Usage#what-is-expanded-in-a-submitted-prompt) has the full list. Escape a marker with a backslash to send it as written.
+- **Placeholders in snippets**: OpenCode substitutes `$ARGUMENTS`, `$1` and `` !`command` `` before the includes expand, so a snippet that contains them now sends them as written, and OpenCode appends the arguments to a template without a placeholder of its own. Move placeholders and shell syntax into the command template.
+- **Failing includes**: one that fails in a submitted prompt's own text stays in the prompt as written, with the warning, instead of being left out.
+- **Skills**: includes expand in the loaded skill, so `@skill-id` mentions receive composed text as the `skill` tool does. Built-in skills and skills from MCP servers are not composed.
+- **Problems**: every current problem is listed under **Problems** in `/view-prompts`; the OpenCode log does not hold them.
 - **Edited snippets**: prompt files are read again at each submitted prompt, without a server restart.
 - **Viewer**: `/view-prompts` lists agents and skills, with **Show hidden agents** in place of **Show built-in agents**. It does not list commands.
 - **Discovery**: the `.opencode` directory nearest the opened directory wins over outer ones, the search continues above the Git worktree, `OPENCODE_CONFIG_DIR` takes the global directory's place, and the managed configuration directory is read last. See [Discovery](Discovery#opencode).
 
-Agent, command and skill files need no change for Prompt Composer.
+Apart from placeholders inside snippets, agent, command and skill files need no change for Prompt Composer.
+
+The 0.3 guidance on using Config Composer alongside is gone: 1.0 is not tested together with Config Composer.
 
 ## From older Prompt Composer settings
 

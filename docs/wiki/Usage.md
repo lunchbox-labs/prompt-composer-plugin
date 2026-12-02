@@ -16,7 +16,7 @@ For Kilo CLI, add the Kilo package to `plugin` in `kilo.jsonc`, and to `tui.json
 { "plugin": ["@lunchbox-labs/kilo-prompt-composer"] }
 ```
 
-Include syntax, discovery rules and limits are the same on both hosts. Where the hosts' plugin APIs differ, this page says so, and [Host differences](#host-differences) lists every difference. Examples use OpenCode's directories; Kilo reads `.kilocode` and `.kilo` in their place, and `~/.config/kilo` for global config, as [Discovery](Discovery) lists.
+Include syntax, snippet path rules and limits are the same on both hosts. Which directories are read, and which one wins, follows each host; [Discovery](Discovery) lists both. Where the hosts' plugin APIs differ, this page says so, and [Host differences](#host-differences) summarizes them. Examples use OpenCode's directories; Kilo reads `.kilocode` and `.kilo` in their place, and `~/.config/kilo` for global config, as [Discovery](Discovery) lists.
 
 ## Include reusable text
 
@@ -32,7 +32,7 @@ Distinguish observed behavior from assumptions.
 
 References are relative `.md` or `.txt` filenames. Includes expand recursively against the same discovered prompt registry; each included file is trimmed at its edges. Surrounding text determines spacing. Write `\{{include:review/findings.md}}` to preserve a literal marker. [Discovery](Discovery) describes directory precedence, supported paths and limits.
 
-Use `{{include?:personal/review.md}}` for optional guidance. If no discovered `prompts/` directory contains that file, the marker expands to nothing. For example, a developer can opt in by adding `~/.config/opencode/prompts/personal/review.md`. All other behavior matches `{{include:...}}`: an invalid path, an unreadable or invalid file, a cycle, or the include count or depth limit leaves that include out with a warning. Write `\{{include?:personal/review.md}}` to preserve the literal optional marker.
+Use `{{include?:personal/review.md}}` for optional guidance. If no discovered `prompts/` directory contains that file, the marker expands to nothing. For example, a developer can opt in by adding `~/.config/opencode/prompts/personal/review.md`. All other behavior matches `{{include:...}}`: an invalid path, an unreadable or invalid file, a cycle, or the include count or depth limit is a failing include, reported with a warning as [Problems](#problems) describes. Write `\{{include?:personal/review.md}}` to preserve the literal optional marker.
 
 Keep all guidance in native bodies and snippet files. There is no Prompt Composer settings file, and plugin options are ignored with a warning. Agent metadata and command placeholders such as `$ARGUMENTS` and `$1` remain native. Agents with no nonblank authored prompt keep the host's default prompt.
 
@@ -41,10 +41,29 @@ Keep all guidance in native bodies and snippet files. There is no Prompt Compose
 ### OpenCode
 
 - **Agents**: in each loaded agent's `system` prompt, which for a Markdown agent is the file's body.
-- **Skills**: in each loaded skill's body, so the `skill` tool and an `@skill-id` mention both receive the composed text. A skill whose body OpenCode fetches only when it is used, such as one from a skill URL, is not composed.
-- **Commands and prompts**: in every prompt submitted to a session. OpenCode gives a plugin a command's template only as the prompt the command submits, after it has filled in arguments and shell output, so that is where a command's includes expand. A prompt you type is expanded the same way, as are markers that arrive through a command's arguments or shell output. Write `\{{include:name.md}}` to send a marker as written.
+- **Skills**: in the body of each skill OpenCode loads from a file, so the `skill` tool and an `@skill-id` mention both receive the composed text. That includes skills pulled from a skill URL, which OpenCode stores as files. A skill that exists only in OpenCode's registry, such as a built-in skill or one an MCP server provides, is never composed.
+- **Commands and prompts**: in every prompt submitted to a session. OpenCode gives a plugin a command's template only as the prompt the command submits, so that is where a command's includes expand. [What is expanded in a submitted prompt](#what-is-expanded-in-a-submitted-prompt) lists everything this covers.
 
-Other plugins can add or rewrite agents and skills. Prompt Composer keeps its own edit after theirs so their text is composed too. If another plugin keeps overriding it, Prompt Composer stops after three attempts in ten seconds, names the affected agents or skills in a warning, and tries again later.
+Other plugins can add or rewrite agents and skills. Prompt Composer keeps its own edit after theirs so their text is composed too. If another plugin keeps overriding it, Prompt Composer stops after three attempts in ten seconds, names the affected agents or skills in a warning, and tries again later. After twelve moves it stops for good and says so; reloading the plugin starts over.
+
+### What is expanded in a submitted prompt
+
+OpenCode passes every prompt it admits to a session through the plugin, and does not say where the prompt came from. Includes therefore expand in:
+
+- text you type or paste;
+- a command's template, after OpenCode has put in its arguments and the output of its `` !`command` `` shell syntax, so markers in the arguments and in that output expand as well;
+- the prompt a subtask command or the model gives a subagent;
+- prompts from MCP prompt commands, automations and other plugins.
+
+They do not expand in tool output, in the result of an interactive `!` shell command, in a subagent's report or in the contents of an `@file` attachment.
+
+Write `\{{include:name.md}}` to send a marker as written. The backslash is used up once: a prompt restored by undo or revert holds the marker without it, and so does a marker the model copies into a subagent's prompt. Shell output in a command cannot be escaped where it is written, so a command such as `` !`git diff` `` expands markers in a diff of prompt files. Have the agent run the command itself, or escape the output in the command: `` !`git diff | sed 's/{{include/\\{{include/g'` ``.
+
+Because the text may be pasted or generated, a submitted prompt is treated more carefully than an authored one. An include that fails in the prompt's own text stays as written, with a warning, and the 256 KiB limit applies to what the includes add, not to the prompt you send. An include inside a snippet behaves as it does everywhere.
+
+OpenCode substitutes `$ARGUMENTS`, `$1` and shell syntax before the plugin sees the prompt. Keep them in the command template: inside a snippet they are sent as written, and OpenCode appends the arguments to a template that has no placeholder of its own. A marker such as `{{include:review/$1.md}}` in a template selects a snippet by argument.
+
+Mentions such as `@file` that follow an expanded include are moved with their text. The TUI counts their positions in screen cells, so after an include that expands to wide characters or tabs, a restored prompt may highlight them slightly off.
 
 ### Kilo CLI
 
@@ -61,22 +80,26 @@ On Kilo, the plugin captures the project's winning snippet files when it first i
 
 ## Problems
 
-Include problems never stop a prompt from loading. A failing include expands to nothing, a malformed marker stays as written, and a prompt over the 256 KiB limit, or one with nothing left once failed includes are left out, keeps its native text; other agents, commands and skills compose normally. A warning toast names the consumer and shows the first problem with its logical include chain and, for nested snippets, the snippet position; the host's log lists every problem. If the prompts directories cannot be read at all, an error toast appears and everything keeps its native text. Diagnostics omit prompt bodies.
+Include problems never stop a prompt from loading. A failing include expands to nothing, a malformed marker stays as written, and a prompt over the 256 KiB limit, or one with nothing left once failed includes are left out, keeps its native text; other agents, commands and skills compose normally. A warning toast names the consumer and shows the first problem with its logical include chain and, for nested snippets, the snippet position. If the prompts directories cannot be read at all, an error toast appears and everything keeps its native text. Diagnostics omit prompt bodies.
 
-On OpenCode the toasts come from the plugin's TUI part, which also shows the current problems when it starts or reconnects, and the server's log lines start with `[prompt-composer]`. A problem in a submitted prompt names "the submitted prompt" as its consumer.
+On Kilo, the Kilo log lists every problem.
+
+On OpenCode, **Problems** in `/view-prompts` lists every current problem in full, and those of the last submitted prompt that had one, so a toast you missed is not lost. The toasts come from the plugin's TUI part: it shows the current problems when it starts or reconnects, keeps a toast up for fifteen seconds and shows notices that arrive together in one toast. A problem in a submitted prompt names "the submitted prompt (typed text or a command's template)" as its consumer and ends with the escape syntax. Clients without the TUI part, such as `opencode run` and the desktop app, show no notices.
+
+The server part also writes each problem to its standard error, on lines that start with `[prompt-composer]`. OpenCode's log file does not hold them and the background server discards them; they appear in the terminal of a foreground `opencode serve`, or with `opencode --standalone --print-logs`.
 
 ## View loaded prompts
 
 Run `/view-prompts` and select a component to read its full loaded text in a scrollable viewer. Text over 65,536 characters, or with a line over 4,096 characters, opens as a list of parts. Escape returns to the previous view.
 
-- On OpenCode, choose **Agents** or **Skills**. Agents that OpenCode marks hidden are left out until you choose **Show hidden agents**, and OpenCode remembers that choice. An agent without its own prompt is labeled as using the default prompt, and a skill whose body is fetched on use says so in place of its text. There is no command list, because OpenCode does not give plugins command templates; a command's includes expand when it is submitted.
+- On OpenCode, choose **Agents**, **Skills** or **Problems**. Agents that OpenCode marks hidden are left out until you choose **Show hidden agents**, and OpenCode remembers that choice. An agent without its own prompt is labeled as using the default prompt, and a skill whose body has not loaded yet, as an MCP skill's before its first use, says so in place of its text. **Problems** shows what [Problems](#problems) describes. There is no command list, because OpenCode does not give plugins command templates; a command's includes expand when it is submitted.
 - On Kilo, choose **Agents** or **Commands**. Configured agents appear by default; **Show built-in agents** includes native defaults, and Kilo remembers that choice. Disabled agents and native fallbacks are labeled. Skills are omitted because Kilo does not expose their composed bodies for this view.
 
 The viewer shows loaded text without executing command syntax, expanding markers again, changing files or sending a model request. It does not show the full model request.
 
 ## Includes and native file references
 
-OpenCode and Kilo substitute `{file:path}` inside JSON configuration strings before plugins run. The reference is not recursive and has no escape. Use it to load one whole prompt from a file.
+OpenCode and Kilo substitute `{file:path}` inside JSON configuration strings before plugins run. The reference is not recursive and has no escape. Use it to load one whole prompt from a file. On Kilo, the path resolves relative to the configuration file or `~/`, and a missing file fails configuration loading.
 
 Includes also work inside Markdown agent, command and skill bodies. They expand recursively, resolve against discovered `prompts/` directories and accept the `\{{include:...}}` escape. A prompt loaded through `{file:}` can contain includes because the plugin receives the substituted text. Optional includes have no `{file:}` equivalent.
 
@@ -90,7 +113,11 @@ Includes also work inside Markdown agent, command and skill bodies. They expand 
 | Typed prompts | Includes expand | Sent as written |
 | Skills | Composed when skills load | Composed in the `skill` tool's result |
 | Edited snippets | Read at the next prompt | Read after a server restart |
-| `/view-prompts` | Agents and skills | Agents and commands |
+| Failing include | Left out; stays as written in a submitted prompt | Left out |
+| `/view-prompts` | Agents, skills and problems | Agents and commands |
+| Viewer choice | **Show hidden agents** | **Show built-in agents**; disabled agents are labeled |
+| Generated skill slash commands | Not applicable: skills are composed where they load | Not expanded, with a warning |
+| Notices | Toasts from the TUI part; all problems in `/view-prompts` | Toasts from the server; all problems in the Kilo log |
 | Prompt directories | See [Discovery](Discovery#opencode) | See [Discovery](Discovery#kilo-cli) |
 
 ## Examples
