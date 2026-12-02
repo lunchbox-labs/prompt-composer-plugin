@@ -157,7 +157,7 @@ test("Kilo discovery ignores OpenCode roots and environment overrides", async (t
   assert.equal(result.files.has("legacy.md"), false);
 });
 
-test("OpenCode discovery ignores Kilo roots and environment overrides", async (t) => {
+test("another host's profile ignores Kilo roots and environment overrides", async (t) => {
   const f = await fixture(t);
   const result = await discoverPrompts(
     { ...f.context, host: worktreeHost },
@@ -179,7 +179,7 @@ test("only Kilo ignores line breaks in XDG_CONFIG_HOME", async (t) => {
     XDG_CONFIG_HOME: `\r\n${config}\r\n`,
   });
   assert.equal(kiloGlobal, join(config, "kilo"));
-  // OpenCode 1.19 uses the value as given.
+  // A profile that does not strip line breaks uses the value as given.
   const [opencodeGlobal] = await discoveryDirectories(
     { ...f.context, host: worktreeHost },
     { ...f.env, XDG_CONFIG_HOME: `${config}\n` },

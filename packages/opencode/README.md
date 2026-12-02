@@ -2,7 +2,7 @@
 
 Share reusable prompt text across native OpenCode agents, commands and on-demand skills with explicit inline includes.
 
-Requires Node **22.18+** and OpenCode 2. Tested with OpenCode **2.4.x**, starting at **2.4.0**. OpenCode 1 needs the 0.3 releases of this package.
+Requires Node **22.18+** and OpenCode **2.4.3** or newer. Version 1.0 requires OpenCode 2; 0.3.x is the last release for OpenCode 1.
 
 ## Install
 
@@ -38,7 +38,7 @@ The [wiki](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki) has the
 
 - [Usage](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Usage): includes, optional includes, where they expand, the prompt viewer and native file references.
 - [Discovery](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Discovery): prompt directories, precedence and limits.
-- [Migration](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Migration): moving from OpenCode 1, and older Prompt Composer settings.
+- [Migration](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Migration): upgrading to 1.0, and older Prompt Composer settings.
 - [Developer](https://github.com/lunchbox-labs/prompt-composer-plugin/wiki/Developer): development, compatibility testing and publishing.
 
 [Review guidance](docs/examples/review/) and [On-demand verification](docs/examples/skill-guidance/) are runnable example projects, each with a walkthrough. Published versions are listed on [npm](https://www.npmjs.com/package/@lunchbox-labs/opencode-prompt-composer?activeTab=versions).

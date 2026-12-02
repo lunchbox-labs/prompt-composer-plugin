@@ -1,6 +1,6 @@
 # Usage
 
-Prompt Composer expands reusable text in native agent prompts, command templates and skill bodies of OpenCode and Kilo CLI. It requires Node 22.18+. The OpenCode package is tested with OpenCode 2.4.x, starting at 2.4.0, and the Kilo package with Kilo CLI 7.8.x, starting at 7.8.27. OpenCode 1 needs the 0.3 releases of the OpenCode package; see [Migration](Migration).
+Prompt Composer expands reusable text in native agent prompts, command templates and skill bodies of OpenCode and Kilo CLI. It requires Node 22.18+. The OpenCode package needs OpenCode 2.4.3 or newer, and the Kilo package is tested with Kilo CLI 7.8.x, starting at 7.8.27. Version 1.0 of the OpenCode package requires OpenCode 2; 0.3.x is the last release for OpenCode 1.
 
 ## Install
 
@@ -99,4 +99,4 @@ Each package ships the same two examples, laid out for its host:
 
 - Review guidance shares a findings format between an agent and command: [OpenCode](https://github.com/lunchbox-labs/prompt-composer-plugin/tree/main/packages/opencode/docs/examples/review), [Kilo](https://github.com/lunchbox-labs/prompt-composer-plugin/tree/main/packages/kilo/docs/examples/review).
 - On-demand verification loads a checklist through a skill: [OpenCode](https://github.com/lunchbox-labs/prompt-composer-plugin/tree/main/packages/opencode/docs/examples/skill-guidance), [Kilo](https://github.com/lunchbox-labs/prompt-composer-plugin/tree/main/packages/kilo/docs/examples/skill-guidance).
-- [Migration](Migration) covers the move to OpenCode 2 and older Prompt Composer settings.
+- [Migration](Migration) covers upgrading the OpenCode package to 1.0 and older Prompt Composer settings.

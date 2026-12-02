@@ -6,7 +6,7 @@ import { expandSkillBody } from "../../src/v1/skill-body.ts";
 
 const metadata = { name: "evidence", dir: "/skills/evidence" };
 
-// The literal V1 format emitted by OpenCode v1.19.0 and v1.19.3 skill.ts.
+// The literal format a generation-1 skill tool emits for a skill with a base directory.
 function nativeOutput(body: string, info = metadata, files: string[] = []) {
   return [
     `<skill_content name="${info.name}">`,

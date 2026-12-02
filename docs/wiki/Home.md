@@ -13,7 +13,7 @@ Both packages share include syntax, discovery rules and limits, and are released
 
 - [Usage](Usage): installation, inline includes, the read-only prompt viewer and runnable examples.
 - [Discovery](Discovery): prompt directories, precedence and limits for each host.
-- [Migration](Migration): move from OpenCode 1 to OpenCode 2, and replace older prompt settings with native inline includes.
+- [Migration](Migration): upgrade the OpenCode package to 1.0, and replace older prompt settings with native inline includes.
 
 ## Developer documentation
 

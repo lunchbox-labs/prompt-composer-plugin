@@ -59,7 +59,7 @@ test("test-only host policy retains the range and floor independently of package
     await readFile(new URL("./opencode.json", import.meta.url), "utf8"),
   );
   assert.equal(support.range, "2.4.x");
-  assert.equal(support.floor, "2.4.0");
+  assert.equal(support.floor, "2.4.3");
 });
 
 test("TUI dev dependencies match the copies every supported OpenCode host loads", () => {

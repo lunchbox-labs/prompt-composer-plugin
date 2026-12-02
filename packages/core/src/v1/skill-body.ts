@@ -10,8 +10,8 @@ const UNKNOWN_FRAMING =
 /** `details` repeats the reason with every problem, for the server log. */
 export type SkillNotice = (reason: string, details?: string) => void;
 
-// The host's V1 skill tool (OpenCode 1.19.0 and 1.19.3, Kilo 7.8.27) supplies
-// name/dir metadata, but no structured body. Match its complete framing without rereading a
+// A generation-1 host's skill tool (Kilo 7.8.27) supplies name/dir metadata,
+// but no structured body. Match its complete framing without rereading a
 // possibly changed, cached, or built-in SKILL.md. Output that cannot be
 // composed keeps its native text and reports why, so the skill still loads.
 export async function expandSkillBody(

@@ -61,7 +61,7 @@ export interface Host {
   readonly builtinSkillDirectory?: string;
 }
 
-/** Mirrors OpenCode 2.4.0 through 2.4.3. */
+/** Mirrors OpenCode 2.4.3. */
 export const opencode: Host = Object.freeze({
   name: "OpenCode",
   globalDirectory: "opencode",

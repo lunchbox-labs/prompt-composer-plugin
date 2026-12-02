@@ -45,7 +45,7 @@ export function verifyNativeVersion(
 export async function resolveNativeVersion(options: {
   /** Product name for messages, such as "OpenCode". */
   product: string;
-  /** The host's canonical npm release package, such as "opencode-ai". */
+  /** The host's canonical npm release package, such as "@opencode/cli". */
   cliPackage: string;
   npm: string;
   range: string;
