@@ -38,7 +38,7 @@ stateDiagram-v2
 
 These have no state that outlives one call:
 
-- Include expansion (`src/include-core.ts`) is a generator that yields each reference it needs, driven by an asynchronous reader (`expandWithReader`) or one that reads snippets already in memory without yielding to the event loop (`expandWithLoadedReader`). It tracks an include count, `limitReported` and the recursion stack for cycle checks. An escaped marker is written literally, a malformed one is left as written with a warning, a failing one expands to nothing with a warning, and exceeding `promptSize` throws an `IncludeError` that the caller turns into a fallback. Text a user submitted (`SubmittedText`, used by generation 2's prompt hook) differs at its top level only: a failing include stays as written, the limit bounds what the includes add (`addedSize`), and each replaced marker is reported with its range.
+- Include expansion (`src/include-core.ts`) is a generator that yields each reference it needs, driven by an asynchronous reader (`expandWithReader`) or one that reads snippets already in memory without yielding to the event loop (`expandWithLoadedReader`). It tracks an include count, `limitReported` and the recursion stack for cycle checks. An escaped marker is written literally, a malformed one is left as written with a warning, a failing one expands to nothing with a warning, and exceeding `promptSize` throws an `IncludeError` that the caller turns into a fallback. Text a user submitted (`SubmittedText`, used by generation 2's prompt hook) differs at its top level only: a failing include and an absent optional one stay as written, the limit bounds what the includes add (`addedSize`), and each replaced marker is reported with its range.
 - `src/composition.ts` gives one text its outcome: composed, composed with problems, or native kept (an empty result with problems, or expansion threw, for example at the size limit).
 - Discovery (`src/discovery.ts`) counts entries and, in lenient mode, leaves out entries that fail with `leaveOut`. `EntryLimitError` stops the walk and becomes one warning.
 
@@ -164,7 +164,8 @@ The host rebuilds agents and skills by replaying every registered transform, in 
 - A capture whose digest equals the current one changes nothing.
 - A capture with a new digest replaces the current one, and both domains are reloaded so their transforms run with it.
 - A capture that rejects with no earlier capture leaves everything native and sets an error notice. One that rejects after an earlier capture keeps that capture and sets an error notice saying the last loaded snippets are still used. Either notice clears on the next capture that resolves.
-- A refresh waits at most `REFRESH_TIMEOUT_MS` (5 seconds), so a slow filesystem cannot hold a prompt. After that it is treated like a capture that rejects, with a notice that names the time. The capture keeps running in `capturing`: only one runs at a time, and the next refresh waits for that same capture instead of starting another.
+- A refresh waits at most `REFRESH_TIMEOUT_MS` (5 seconds), so a slow filesystem cannot hold a prompt. After that it is treated like a capture that rejects, with a notice that names the time, and the capture is marked `late`.
+- Only one capture runs at a time, and `capturing` holds it until a refresh has used its result. A refresh never waits for a `late` capture: while it has not settled, the refresh ends at once with the same notice, so a read that never ends holds one prompt only and no other capture starts. Once it has settled, the next refresh uses its result or its error, however old, and the refresh after that captures again.
 
 ```mermaid
 stateDiagram-v2
@@ -174,22 +175,22 @@ stateDiagram-v2
     Current --> Current: same digest, nothing rebuilt
     Current --> Current: new digest, agents and skills reloaded
     Current --> Kept: capture rejects or takes too long, error notice, last snippets used
-    Kept --> Current: capture resolves
-    Kept --> Kept: capture rejects again, or is still running
+    Kept --> Current: capture resolves, in time or late
+    Kept --> Kept: capture rejects again, or a late one has not settled
     Current --> [*]: cleanup
 ```
 
 ### Transform placement
 
-Each domain (agent prompts, skills) keeps `registration`, `active`, the last `pass`, `moves`, `moved`, `unplaced` and `moveFailure`. A pass composes every entry the earlier transforms loaded and records what it left in each (`applied`), what it could not expand (`incomplete`) and, if the editor itself failed, a `failure`; it never throws. A skill whose path starts with `skill://` exists only in the host's registry (a built-in or MCP skill, whose body may load outside the transforms); a pass records it and leaves it as it is.
+Each domain (agent prompts, skills) keeps `registration`, `active`, the last `pass`, `moves`, `limit`, `unplaced` and `moveFailure`. A pass composes every entry the earlier transforms loaded and records what it left in each (`applied`), what it could not expand (`incomplete`) and, if the editor itself failed, a `failure`; it never throws. A skill whose path starts with `skill://` exists only in the host's registry (a built-in or MCP skill, whose body may load outside the transforms); a pass records it and leaves it as it is.
 
 `verifyPlacement` lists the domain and compares it with the last pass. An entry that holds an include marker and differs from what the pass left was changed by a later transform, so the transform is moved behind it. It runs for the `agent.updated`, `skill.updated` and `plugin.updated` events of this location, at every prompt admission and at every `status` call. The subscription delivers every location's events on a shared server, so those of other locations are skipped. Agents and skills change only through transforms in the host, so a literal marker a pass left is never taken for a later edit.
 
 - A move registers a new transform, which the host puts last, and then disposes the earlier one. Each registration composes only while `active` names it, and `active` changes when the successor is requested, so the host never rebuilds the domain without a composing transform and never with two.
-- A registration that rejects leaves the earlier transform in place and composing; `moveFailure` adds a standing warning, and the next check moves it again. A disposal that rejects leaves a registration that no longer changes anything, which is logged.
-- Moves are limited to `PLACEMENT_ATTEMPTS` (3) per `PLACEMENT_WINDOW_MS` (10 seconds) for each domain, so two plugins that both insist on running last cannot keep rebuilding it. At the limit the transform stays where it is and a warning names the entries whose includes were not expanded.
-- A later check moves it again once the window has passed, and `plugin.updated` clears the window at once, since a changed plugin set re-registers the host's transforms.
-- After `PLACEMENT_MOVES` (12) moves since `setup` the transform is not moved again, whatever the window, and the warning says so. Only a new `setup` starts over.
+- A registration that rejects leaves the earlier transform in place and composing; `moveFailure` adds a standing warning, which says the move is tried again unless a limit holds the transform, and the next check moves it again. A registration that rejects counts as a move. A disposal that rejects leaves a registration that no longer changes anything, which is logged.
+- Moves are limited for each domain by two sliding windows over `moves`: `PLACEMENT_ATTEMPTS` (3) per `PLACEMENT_WINDOW_MS` (10 seconds) and `PLACEMENT_MOVES` (12) per `PLACEMENT_CONTEST_MS` (5 minutes), so two plugins that both insist on running last cannot keep rebuilding it. At either limit the transform stays where it is, `limit` records which one, and a warning names the entries whose includes were not expanded and the limit. Neither state is final: the first check after enough moves have left the window moves the transform again.
+- The host also causes moves without any contest. When a plugin listed after this one is reloaded, such as a local plugin whose source changed, the host registers its own config transforms again behind this one and publishes only `agent.updated` and `skill.updated`, which cannot be told from another plugin's edit. That is why the longer limit is a window and not a count since `setup`, and why the warning names both causes.
+- This location's `plugin.updated` clears `moves`. The host publishes it when its set of plugins changed, which is how a contest with one of them ends.
 - A pass with a `failure` is not compared: the domain keeps its native text with an error notice until a later pass succeeds.
 - A check that finds cleanup has run after it listed the domain stops without moving anything.
 
@@ -202,11 +203,14 @@ stateDiagram-v2
     Moving --> Misplaced: registration rejects, earlier one keeps composing, warning
     Misplaced --> Moving: next check
     Misplaced --> Placed: the later transform is gone
-    Moving --> Unplaced: three moves within the window, warning
-    Unplaced --> Moving: window passed, or plugin.updated
+    Moving --> Unplaced: three moves within ten seconds, warning
+    Unplaced --> Moving: ten seconds passed, or plugin.updated
     Unplaced --> Placed: the later transform is gone
-    Moving --> Stopped: twelve moves since setup, warning
-    Stopped --> Placed: the later transform is gone
+    Moving --> Held: twelve moves within five minutes, warning
+    Misplaced --> Unplaced: the short limit is reached, retry no longer announced
+    Misplaced --> Held: the long limit is reached, retry no longer announced
+    Held --> Moving: the oldest move is five minutes old, or plugin.updated
+    Held --> Placed: the later transform is gone
     Placed --> Failed: the editor failed inside the pass, error notice
     Failed --> Placed: a later pass succeeds
     Placed --> [*]: cleanup
@@ -215,7 +219,7 @@ stateDiagram-v2
 ### Checks, notices and cleanup
 
 - `serialized` runs one check at a time, in the order requested: a refresh or a move finishes before the next check starts. A check that throws is logged and does not stop later ones. `ready` is false until `setup` has registered everything, and checks before that do nothing.
-- The standing notice is everything currently wrong: the capture problem, pass failures, incomplete includes, failed moves, unplaced entries, capture warnings and ignored plugin options. `publish` logs it and sends it as the `notice` RPC event only when it differs from the last one published (`published`), and `status` returns it to a TUI that asks, together with every problem in full. A problem in a submitted prompt belongs to that prompt: it is logged and sent once and is not part of the standing notice. `promptProblems` keeps the problems of the latest such prompt, with its time, until a later prompt has problems of its own; `status` returns them too.
+- The standing notice is everything currently wrong: the capture problem, pass failures, incomplete includes, failed moves, unplaced entries, capture warnings and ignored plugin options. `publish` logs it and sends it as the `notice` RPC event only when it differs from the last one published (`published`), and `status` returns it to a TUI that asks, together with every problem in full. A problem in a submitted prompt belongs to that prompt: it is logged and sent once and is not part of the standing notice. `promptProblems` keeps the problems of the latest prompt, with its time, until the next prompt is admitted; `status` returns them too.
 - Logging is `console.warn` and `console.error`, which reach the server's standard error and not the host's log file.
 - When the RPC definition cannot be registered, `emit` stays unset and notices are only logged, with one warning saying so.
 - The event subscription is opened before the first capture. If it ends with an error, a warning is logged and checks continue at prompt admissions and `status` calls.
@@ -223,7 +227,7 @@ stateDiagram-v2
 
 ### Prompt admission
 
-The `prompt` session hook keeps only `promptProblems`. It waits for a check with a refresh, then expands includes in the submitted text from the current capture. Text without markers, or any text while no capture exists, is admitted unchanged. A failing include in the text itself stays as written; one inside a snippet is left out; text whose includes would add more than the size limit, or that would be left empty, keeps its native form; each with a one-time notice that ends with the escape syntax. When the text changed, the mentions of its attachments that follow a replaced marker are moved by the change in length, provided their offsets name their own text in the submitted prompt. The hook never rejects.
+The `prompt` session hook keeps only `promptProblems`. It waits for a check with a refresh, then expands includes in the submitted text from the current capture. Text without markers, or any text while no capture exists, is admitted unchanged. A failing include in the text itself stays as written, and so does an optional one whose snippet is absent, without a notice; one inside a snippet is left out; text whose includes would add more than the size limit, or that would be left empty, keeps its native form; each with a one-time notice that ends with the escape syntax. When the text changed, the mentions of its attachments that follow a replaced marker are moved by the change in length, provided their offsets name their own text in the submitted prompt. The hook never rejects.
 
 ### TUI notices
 
@@ -231,7 +235,7 @@ The `prompt` session hook keeps only `promptProblems`. It waits for a check with
 
 - `refresh` calls `status` at start, on every `server.connected` event and when the viewer opens, and shows each returned notice that is not in `shown`. A call that rejects shows nothing: the server part may still be starting, and it sends its standing notice as an event once it is ready.
 - A `notice` event for this TUI's location is always shown, so a problem that comes back is reported again; events for other locations are ignored.
-- The host shows one toast at a time and a new one replaces it. A notice shown while the previous toast's `NOTICE_DURATION_MS` (15 seconds) has not passed is therefore shown together with the notices of that toast, the latest three at most; after that time a notice stands alone.
+- The host shows one toast at a time and a new one replaces it. A notice shown while the previous toast's `NOTICE_DURATION_MS` (15 seconds) has not passed is therefore shown together with the notices of that toast, the latest three at most; after that time a notice stands alone. A toast's text is cut to the length one notice may have, the longest notices first, and then ends by naming the viewer's **Problems** entry.
 - Cleanup unsubscribes from both.
 
 ### /view-prompts
@@ -263,4 +267,4 @@ stateDiagram-v2
 
 Loading first calls `status`, so the server part reads prompt files again and answers with every current problem, which the **Problems** entry shows as text; if it does not answer, the root menu says so in place of that entry and the lists show what the host loaded last. The `view-prompts` store (`showHidden`) is durable host storage: toggling it writes the store and redraws the list, and the next TUI starts with the stored value.
 
-The text viewer's renderables (`src/text-viewer.ts`) go from created to focused on a 1 ms timer and are destroyed by the host or by cleanup; destruction clears the focus timer, the resize listener and the paging keys. The paging keys are one keymap layer for the plugin's lifetime in the host's modal mode. It has no target, because the host resolves a layer's target once, when the layer is registered; while no view is open its commands pass the key on.
+The text viewer's renderables (`src/text-viewer.ts`) go from created to focused on a 1 ms timer and are destroyed by the host or by cleanup; destruction clears the focus timer, the resize listener and the paging keys. The paging keys are one keymap layer for the plugin's lifetime in the host's modal mode. It has no target, because the host resolves a layer's target once, when the layer is registered; while no view is open, or the view's scroll box has been destroyed, its commands pass the key on.
