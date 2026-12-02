@@ -173,7 +173,7 @@ test("the viewer lists every current problem and the last prompt's in full", asy
       "Current problems",
       '- In agent "review": Prompt "a.md" does not exist.',
       '- In agent "review": Prompt "b.md" does not exist.',
-      `The last submitted prompt (${new Date(at).toLocaleString()})`,
+      `The last submitted prompt (${new Date(at).toLocaleString()}). Write \\{{include:...}} to send a marker as written.`,
       '- Prompt "c.md" does not exist.',
     ].join("\n\n"),
   );

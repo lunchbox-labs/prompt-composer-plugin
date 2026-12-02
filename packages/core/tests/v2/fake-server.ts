@@ -211,8 +211,12 @@ export function fakeServer(options: FakeServerOptions) {
     () => emit("skill.updated"),
   );
   const promptHooks: ((event: {
+    sessionID: string;
+    messageID: string;
+    delivery: string;
     prompt: FakePrompt;
   }) => Promise<void> | void)[] = [];
+  let admitted = 0;
   const notices: { variant: string; message: string }[] = [];
   let status: (() => Promise<unknown>) | undefined;
 
@@ -313,12 +317,20 @@ export function fakeServer(options: FakeServerOptions) {
       return subscribers.size > 0;
     },
     /** Admits a prompt as the host does and returns the text the session receives. */
-    async prompt(text: string): Promise<string> {
-      return (await this.submit({ text })).text;
+    async prompt(text: string, sessionID = "ses_user"): Promise<string> {
+      return (await this.submit({ text }, sessionID)).text;
     },
     /** Admits a prompt with its attachments and returns what the session receives. */
-    async submit(prompt: FakePrompt): Promise<FakePrompt> {
-      const event = { prompt: structuredClone(prompt) };
+    async submit(
+      prompt: FakePrompt,
+      sessionID = "ses_user",
+    ): Promise<FakePrompt> {
+      const event = {
+        sessionID,
+        messageID: `msg_${++admitted}`,
+        delivery: "steer",
+        prompt: structuredClone(prompt),
+      };
       for (const hook of promptHooks) {
         await hook(event);
       }

@@ -19,6 +19,7 @@ import {
   discoveryEnvironment,
 } from "../snippets.ts";
 import {
+  ESCAPE_HINT,
   type NoticeVariant,
   type PromptProblems,
   type PublishedNotice,
@@ -51,8 +52,10 @@ export const REFRESH_TIMEOUT_MS = 5000;
 export interface ServerOptions {
   /** Injectable for isolated tests. */
   environment?: NodeJS.ProcessEnv;
-  /** Injectable clock, in milliseconds, for tests. */
+  /** Injectable clock, in milliseconds since the epoch, for tests. */
   now?: () => number;
+  /** Injectable monotonic clock, in milliseconds, for tests. */
+  elapsed?: () => number;
   /** Replaces `REFRESH_TIMEOUT_MS` in tests. */
   refreshTimeoutMs?: number;
 }
@@ -61,7 +64,6 @@ const RETRY_ADVICE =
   "Prompt files are read again when the next prompt is submitted.";
 const PROMPT_CONSUMER =
   "the submitted prompt (typed text or a command's template)";
-const ESCAPE_HINT = "Write \\{{include:...}} to send a marker as written.";
 /** Skills that exist only in the host's registry have this path scheme. */
 const REGISTRY_SKILL = "skill://";
 /** Where the problems a toast has no room for are listed. */
@@ -216,6 +218,8 @@ async function startComposer(
   options: ServerOptions,
 ): Promise<Plugin.Cleanup> {
   const now = options.now ?? Date.now;
+  // The move windows must not follow the wall clock when it is set back.
+  const elapsed = options.elapsed ?? (() => performance.now());
   const refreshTimeoutMs = options.refreshTimeoutMs ?? REFRESH_TIMEOUT_MS;
   const stopping = new AbortController();
   const stopped = () => stopping.signal.aborted;
@@ -230,7 +234,8 @@ async function startComposer(
   let captureProblem: string | undefined;
   let capturing: Capture | undefined;
   let digest: string | undefined;
-  let promptProblems: PromptProblems | undefined;
+  /** The latest prompt's problems and the session it was submitted in. */
+  let promptProblems: (PromptProblems & { sessionID: string }) | undefined;
   let published: string | undefined;
   // Until setup has registered everything there is nothing to check or report.
   let ready = false;
@@ -370,7 +375,7 @@ async function startComposer(
             ? [PLACEMENT_MOVES, `${PLACEMENT_CONTEST_MS / 60_000} minutes`]
             : [PLACEMENT_ATTEMPTS, `${PLACEMENT_WINDOW_MS / 1000} seconds`];
         add(
-          `Includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}, because ${domain.label} keep changing after Prompt Composer has expanded them. It moved behind the change ${moves} times in ${span} and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.`,
+          `Includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}, because ${domain.label} keep changing after Prompt Composer has expanded them. It tried to move behind the change ${moves} times in ${span} and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in \`plugins\`.`,
         );
       }
     }
@@ -400,6 +405,9 @@ async function startComposer(
     }
   };
 
+  // Set once the checks are defined, before the first capture starts: a late
+  // capture that settles is used by a check at once.
+  const lateCapture: { check?: () => void } = {};
   /**
    * One capture at a time. It is kept until a check has used its result, so
    * one that settles after a check gave up on it serves the next check.
@@ -413,6 +421,11 @@ async function startComposer(
       };
       const settled = () => {
         started.settled = true;
+        // A check gave up on it, so nothing else would use it before the
+        // next prompt, which should read the files afresh.
+        if (started.late) {
+          lateCapture.check?.();
+        }
       };
       started.result.then(settled, settled);
       capturing = started;
@@ -421,34 +434,41 @@ async function startComposer(
   };
 
   const refreshSnippets = async (): Promise<void> => {
-    const unusable = (reason: string) =>
+    const unusable = (reason: string, advice = RETRY_ADVICE) =>
       snippets === undefined
-        ? `${reason}, so no includes were expanded; agents, commands and skills keep their native text. ${RETRY_ADVICE}`
-        : `${reason}, so the snippets that loaded last are still used. ${RETRY_ADVICE}`;
-    const slow = () =>
-      unusable(
-        `Prompt files took more than ${refreshTimeoutMs / 1000} seconds to read`,
-      );
+        ? `${reason}, so no includes were expanded; agents, commands and skills keep their native text. ${advice}`
+        : `${reason}, so the snippets that loaded last are still used. ${advice}`;
+    const slow = unusable(
+      `Prompt files took more than ${refreshTimeoutMs / 1000} seconds to read`,
+      "The read is still running: its result is used as soon as it finishes, and no new read starts until then.",
+    );
     const current = capture();
+    // A capture a check already gave up on is not waited for again.
+    if (current.late && !current.settled) {
+      captureProblem = slow;
+      return;
+    }
     let captured: CapturedSnippets;
     let capturedDigest: string;
     let timer: NodeJS.Timeout | undefined;
     let used = true;
     try {
-      // A capture a check already gave up on is not waited for a second
-      // time: it is used once it has settled and reported until then.
-      const late = current.late
-        ? Promise.resolve(undefined)
-        : new Promise<undefined>((resolve) => {
-            timer = setTimeout(resolve, refreshTimeoutMs, undefined);
-          });
       const result = current.settled
         ? await current.result
-        : await Promise.race([current.result, late]);
+        : await Promise.race([
+            current.result,
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => {
+                // Marked at once, so a capture that settles before this check
+                // goes on is still handed to the next one.
+                current.late = true;
+                resolve(undefined);
+              }, refreshTimeoutMs);
+            }),
+          ]);
       if (result === undefined) {
         used = false;
-        current.late = true;
-        captureProblem = slow();
+        captureProblem = slow;
         return;
       }
       captured = result;
@@ -518,8 +538,8 @@ async function startComposer(
         domain.moveFailure = undefined;
         return;
       }
-      const contestStart = now() - PLACEMENT_CONTEST_MS;
-      const windowStart = now() - PLACEMENT_WINDOW_MS;
+      const contestStart = elapsed() - PLACEMENT_CONTEST_MS;
+      const windowStart = elapsed() - PLACEMENT_WINDOW_MS;
       domain.moves = domain.moves.filter((moved) => moved > contestStart);
       const recent = domain.moves.filter((moved) => moved > windowStart);
       if (
@@ -531,7 +551,9 @@ async function startComposer(
         domain.unplaced = misplaced.map(({ id }) => id);
         return;
       }
-      domain.moves.push(now());
+      // Not held any more: what this attempt leads to is reported instead.
+      domain.unplaced = [];
+      domain.moves.push(elapsed());
       const previous = domain.registration;
       // Registered before the earlier one is disposed, so the host never
       // rebuilds the domain without a transform that composes. The earlier
@@ -597,6 +619,11 @@ async function startComposer(
       publish();
     });
 
+  lateCapture.check = () => {
+    // Checks never reject; they log what went wrong.
+    settle({ refresh: true }).catch(() => undefined);
+  };
+
   // Subscribed before anything else so the updates the host publishes when
   // activation ends, after its config transforms registered, are not missed.
   const watch = async () => {
@@ -636,8 +663,12 @@ async function startComposer(
 
   await context.session.hook("prompt", async (event) => {
     await settle({ refresh: true });
-    // The problems listed in the viewer are those of the latest prompt.
-    promptProblems = undefined;
+    // The viewer lists the latest prompt's problems until that session sends
+    // a prompt without any. Other sessions, such as a subagent's, submit
+    // prompts of their own that the user did not write.
+    if (promptProblems?.sessionID === event.sessionID) {
+      promptProblems = undefined;
+    }
     const expand = snippets?.expandLoaded;
     const submitted = event.prompt.text;
     if (expand === undefined || !hasIncludeMarker(submitted)) {
@@ -653,7 +684,11 @@ async function startComposer(
       shiftMentions(event.prompt, submitted, replacements);
     }
     if (composed.problems.length > 0) {
-      promptProblems = { at: now(), problems: composed.problems };
+      promptProblems = {
+        sessionID: event.sessionID,
+        at: now(),
+        problems: composed.problems,
+      };
       log(
         "warning",
         [
@@ -676,7 +711,14 @@ async function startComposer(
         return {
           notices: current === undefined ? [] : [current.notice],
           problems: current?.problems ?? [],
-          ...(promptProblems === undefined ? {} : { prompt: promptProblems }),
+          ...(promptProblems === undefined
+            ? {}
+            : {
+                prompt: {
+                  at: promptProblems.at,
+                  problems: promptProblems.problems,
+                },
+              }),
         };
       },
     });

@@ -5,6 +5,7 @@ import type { Host } from "../host.ts";
 import { previewParts } from "../preview.ts";
 import { type ViewerKey, createTextViewer } from "../text-viewer.ts";
 import {
+  ESCAPE_HINT,
   type PublishedNotice,
   type Status,
   promptComposerRpc,
@@ -92,7 +93,7 @@ function problemsText(status: Status): string {
   ];
   if (status.prompt !== undefined) {
     sections.push(
-      `The last submitted prompt (${new Date(status.prompt.at).toLocaleString()})\n\n${listed(status.prompt.problems)}`,
+      `The last submitted prompt (${new Date(status.prompt.at).toLocaleString()}). ${ESCAPE_HINT}\n\n${listed(status.prompt.problems)}`,
     );
   }
   return sections.join("\n\n");

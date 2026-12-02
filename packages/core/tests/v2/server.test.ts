@@ -32,6 +32,7 @@ async function fixture(
   const plugin = createServer(opencode, {
     environment: { XDG_CONFIG_HOME: join(root, "config") },
     now: () => clock.now,
+    elapsed: () => clock.now,
     refreshTimeoutMs: options.refreshTimeoutMs,
   });
   const start = async () => {
@@ -160,25 +161,25 @@ test("an include that fails in a prompt stays as written and is reported to the 
     status.prompt.problems[1],
     /^Prompt includes require a safe relative \.md or \.txt file path\..* The marker was left as written\.$/,
   );
-  // They are the latest prompt's problems, so a prompt without any ends them.
+  // Another session's prompt, such as a subagent's, leaves them listed; a
+  // prompt without problems in the same session ends them.
+  await f.host.prompt("{{include:check.md}} for the subagent", "ses_subagent");
+  assert.equal((await f.host.status()).prompt?.problems.length, 2);
   await f.host.prompt("Nothing to expand");
   assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
 });
 
-test("in a prompt, an absent optional include stays as written and says nothing", async (t) => {
+test("a problem in any session's prompt replaces the listed ones", async (t) => {
   const f = await fixture(t);
-  await f.snippet("present.md", "Present");
-  f.loadAgent("review", "Agent {{include?:absent.md}}end");
   await f.start();
-  const pasted = "A {{include?:absent.md}}B {{include?:present.md}}";
-  assert.equal(
-    await f.host.prompt(pasted),
-    "A {{include?:absent.md}}B Present",
-  );
-  assert.equal(f.host.notices.length, 0);
-  assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
-  // A prompt file an author wrote still loses it.
-  assert.equal(f.host.systems().review, "Agent end");
+  await f.host.prompt("{{include:first.md}}");
+  await f.host.prompt("{{include:second.md}}", "ses_subagent");
+  const { prompt } = await f.host.status();
+  assert.equal(prompt?.problems.length, 1);
+  assert.match(prompt.problems[0], /^Prompt "second\.md" does not exist/);
+  // The session that had the earlier problem cannot clear the later one.
+  await f.host.prompt("Clean");
+  assert.equal((await f.host.status()).prompt?.problems.length, 1);
 });
 
 test("in a prompt, an absent optional include and a failing include inside a snippet expand to nothing", async (t) => {
@@ -189,7 +190,7 @@ test("in a prompt, an absent optional include and a failing include inside a sni
   );
   await f.start();
   assert.equal(
-    await f.host.prompt("A B {{include:outer.md}}"),
+    await f.host.prompt("A {{include?:absent.md}}B {{include:outer.md}}"),
     "A B Outer end",
   );
   assert.equal(f.host.notices.length, 1);
@@ -474,7 +475,7 @@ test("a transform that keeps being overtaken stops moving, reports it and moves 
     {
       variant: "warning",
       message:
-        'Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It moved behind the change 3 times in 10 seconds and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.',
+        'Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change 3 times in 10 seconds and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in `plugins`.',
     },
   ]);
   assert.deepEqual(f.host.notices, notices);
@@ -809,7 +810,7 @@ test("a contest that outlasts the short window stops for the longer one and then
   }
   const held = {
     variant: "warning",
-    message: `Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It moved behind the change ${PLACEMENT_MOVES} times in 5 minutes and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.`,
+    message: `Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change ${PLACEMENT_MOVES} times in 5 minutes and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in \`plugins\`.`,
   };
   assert.deepEqual((await f.host.status()).notices, [held]);
 
@@ -883,13 +884,46 @@ test("a move that keeps failing until the limit is not announced as tried again"
     {
       variant: "warning",
       message:
-        'Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The transform was not registered. Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It moved behind the change 3 times in 10 seconds and moves again after that time. Another plugin that also runs last, or plugins that are reloaded often, can cause this.',
+        'Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The transform was not registered. Includes were not expanded in "review", because agent prompts keep changing after Prompt Composer has expanded them. It tried to move behind the change 3 times in 10 seconds and tries again after that time. Another plugin that also runs last can cause this, and so can a local plugin listed after Prompt Composer that is reloaded on every save: list that plugin before Prompt Composer in `plugins`.',
     },
   ]);
 
   f.clock.now += PLACEMENT_WINDOW_MS;
   assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
   assert.equal(f.host.systems().review, "Evidence");
+});
+
+test("a move that fails once a hold has ended is reported as tried again", async (t) => {
+  const f = await fixture(t);
+  await f.snippet("body.md", "Evidence");
+  await f.start();
+  let overtake = f.loadAgent("review", "{{include:body.md}}");
+  for (let moves = 1; moves <= PLACEMENT_ATTEMPTS; moves++) {
+    await until(
+      () => f.host.agents.registered === 1 + moves,
+      `the transform moved ${moves} times`,
+    );
+    await f.host.status();
+    overtake();
+    overtake = f.loadAgent("review", "{{include:body.md}}");
+  }
+  assert.match(
+    (await f.host.status()).notices[0].message,
+    /^Includes were not expanded in "review"/,
+  );
+  // Let the checks the host's own updates asked for finish first.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await f.host.status();
+
+  f.clock.now += PLACEMENT_WINDOW_MS;
+  f.host.agents.rejectRegister = 1;
+  assert.deepEqual((await f.host.status()).notices, [
+    {
+      variant: "warning",
+      message:
+        "Prompt Composer could not move behind a later change to agent prompts, so includes it adds are not expanded. The move is tried again at the next check. The transform was not registered.",
+    },
+  ]);
 });
 
 test("cleanup during a check leaves the transform where it is", async (t) => {
@@ -918,6 +952,7 @@ test("cleanup during a check leaves the transform where it is", async (t) => {
 test("a prompt does not wait for prompt files that take too long to read", async (t) => {
   const f = await fixture(t, { refreshTimeoutMs: 1000 });
   await f.snippet("body.md", "First");
+  f.loadAgent("review", "{{include:body.md}}");
   const lookup = denyProjectLookup(t, f.project);
   lookup.denied = false;
   await f.start();
@@ -933,18 +968,21 @@ test("a prompt does not wait for prompt files that take too long to read", async
     {
       variant: "error",
       message:
-        "Prompt files took more than 1 seconds to read, so the snippets that loaded last are still used. Prompt files are read again when the next prompt is submitted.",
+        "Prompt files took more than 1 seconds to read, so the snippets that loaded last are still used. The read is still running: its result is used as soon as it finishes, and no new read starts until then.",
     },
   ]);
 
-  // The read that was still running is used once it has finished, and only
-  // the check after that reads the files again.
+  // The read that was still running is used as soon as it finishes, without
+  // a prompt, and the next prompt reads the files afresh.
   lookup.held = undefined;
   release();
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await until(
+    () => f.host.systems().review === "Second",
+    "the late read is used",
+  );
   await f.snippet("body.md", "Third");
-  assert.equal(await f.host.prompt("{{include:body.md}}"), "Second");
   assert.equal(await f.host.prompt("{{include:body.md}}"), "Third");
+  assert.equal(f.host.systems().review, "Third");
   assert.deepEqual(await f.host.status(), { notices: [], problems: [] });
 });
 
@@ -973,7 +1011,7 @@ test("prompt files that are never read hold only the first prompt", async (t) =>
   assert.equal(f.host.notices.length, 1);
   assert.match(
     (await f.host.status()).notices[0].message,
-    /^Prompt files took more than 1 seconds to read/,
+    /^Prompt files took more than 1 seconds to read, .* no new read starts until then\.$/,
   );
 });
 
