@@ -89,6 +89,27 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** Whether the path is a directory, or a link that leads to one. */
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    if (unresolvable(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** The path with links resolved, or as given when it cannot be resolved. */
+async function canonical(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
 function contained(root: string, path: string): boolean {
   const local = relative(root, path);
   return local !== ".." && !local.startsWith(`..${sep}`) && !isAbsolute(local);
@@ -114,9 +135,9 @@ export function hostHome(
 }
 
 /**
- * The directory holding the host's global config directory: an absolute
- * XDG_CONFIG_HOME, after line breaks are removed when the host profile says
- * so, or else ~/.config.
+ * The directory holding the host's global config directory: XDG_CONFIG_HOME,
+ * after line breaks are removed when the host profile says so, or else
+ * ~/.config. The profile says whether a relative value counts.
  */
 export function configHome(
   host: Host,
@@ -126,8 +147,11 @@ export function configHome(
   const xdg = host.stripsConfigHomeLineBreaks
     ? value?.replace(/[\r\n]+/g, "")
     : value;
-  return xdg !== undefined && isAbsolute(xdg)
-    ? xdg
+  if (xdg !== undefined && isAbsolute(xdg)) {
+    return xdg;
+  }
+  return xdg !== undefined && xdg !== "" && host.relativeConfigHome === "used"
+    ? resolve(xdg)
     : join(homedir(), ".config");
 }
 
@@ -175,18 +199,47 @@ export function systemDirectory(
 export async function discoveryDirectories(
   context: DiscoveryContext,
   environment: NodeJS.ProcessEnv = process.env,
-  pathExists: (path: string) => Promise<boolean> = exists,
+  pathExists?: (path: string) => Promise<boolean>,
   platform: NodeJS.Platform = process.platform,
 ): Promise<string[]> {
   const { host } = context;
+  const projectExists =
+    pathExists ??
+    (host.projectDirectoryKind === "directory" ? isDirectory : exists);
+  const homeExists = pathExists ?? exists;
   const custom = customConfigDirectory(host, environment);
   const global =
     host.customConfigDirectory === "replaces-global" && custom !== undefined
       ? custom
       : join(configHome(host, environment), host.globalDirectory);
+  const home = hostHome(host, environment);
+  const system = systemDirectory(host, environment, platform);
+  // What the host never reads as a project directory, with links resolved.
+  const excludes = host.projectLookupExcludes;
+  const configRoots =
+    excludes === undefined
+      ? []
+      : await Promise.all(
+          [...(system === undefined ? [] : [system]), global].map(canonical),
+        );
+  const excluded =
+    excludes === undefined
+      ? []
+      : [
+          ...configRoots,
+          ...(await Promise.all(
+            excludes.homeDirectories.map((name) => canonical(join(home, name))),
+          )),
+        ];
   const ancestors: string[] = [];
   let limited = false;
-  if (projectDiscoveryEnabled(host, environment)) {
+  if (
+    projectDiscoveryEnabled(host, environment) &&
+    !(
+      excludes !== undefined &&
+      configRoots.includes(await canonical(context.directory))
+    )
+  ) {
     const stop =
       host.projectSearch === "filesystem-root" || context.worktree === "/"
         ? undefined
@@ -208,20 +261,30 @@ export async function discoveryDirectories(
       }
     }
   }
-  const home = hostHome(host, environment);
   const homes = host.homeDirectories.map((name) => join(home, name));
   // The existence checks are independent. Run them together; the earliest
   // failure in path order is reported, as checking in sequence would.
   const present = await mapBounded(
-    limited ? ancestors : [...ancestors, ...homes],
-    pathExists,
+    [
+      ...ancestors.map((path) => ({ path, exists: projectExists })),
+      ...(limited ? [] : homes.map((path) => ({ path, exists: homeExists }))),
+    ],
+    ({ path, exists }) => exists(path),
   );
   if (limited) {
     throw new SettingsError(
       "Prompt discovery exceeds the ancestor-directory limit.",
     );
   }
-  const projects = ancestors.filter((_, index) => present[index]);
+  const found = ancestors.filter((_, index) => present[index]);
+  const projects =
+    excluded.length === 0
+      ? found
+      : (
+          await mapBounded(found, async (path) =>
+            excluded.includes(await canonical(path)) ? undefined : path,
+          )
+        ).filter((path) => path !== undefined);
   const directories = [
     global,
     // The walk lists the nearest directory first.
@@ -235,12 +298,10 @@ export async function discoveryDirectories(
   if (host.customConfigDirectory === "additional" && custom !== undefined) {
     directories.push(custom);
   }
-  const system = systemDirectory(host, environment, platform);
   if (system !== undefined) {
     directories.push(system);
   }
-  // A directory reached twice keeps its first, lower place, as a host that
-  // skips project directories resolving to its global ones does.
+  // A directory reached twice keeps its first, lower place.
   return [...new Set(directories)];
 }
 

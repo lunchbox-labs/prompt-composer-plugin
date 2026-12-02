@@ -2,9 +2,9 @@ import { resolve } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import {
   type IncompleteConsumer,
-  type Notice,
   captureFailure,
   composeLoaded,
+  firstProblem,
   ignoredOptionsNotice,
   incompleteNotice,
   warningsNotice,
@@ -20,7 +20,9 @@ import {
 } from "../snippets.ts";
 import {
   type NoticeVariant,
+  type PromptProblems,
   type PublishedNotice,
+  type Status,
   promptComposerRpc,
 } from "./rpc.ts";
 
@@ -30,22 +32,93 @@ type Registration = Awaited<ReturnType<Context["agent"]["transform"]>>;
 /** How many times a transform is moved behind later edits within one window before it is left where it is. */
 export const PLACEMENT_ATTEMPTS = 3;
 export const PLACEMENT_WINDOW_MS = 10_000;
+/**
+ * How many times a transform is moved in all while the plugin is loaded.
+ * Another plugin that also insists on running last would otherwise be
+ * answered with a few more moves in every window, without end.
+ */
+export const PLACEMENT_MOVES = 12;
+/** How long a prompt waits for prompt files to be read again. */
+export const REFRESH_TIMEOUT_MS = 5000;
 
 export interface ServerOptions {
   /** Injectable for isolated tests. */
   environment?: NodeJS.ProcessEnv;
   /** Injectable clock, in milliseconds, for tests. */
   now?: () => number;
+  /** Replaces `REFRESH_TIMEOUT_MS` in tests. */
+  refreshTimeoutMs?: number;
 }
 
 const RETRY_ADVICE =
   "Prompt files are read again when the next prompt is submitted.";
-const PROMPT_CONSUMER = "the submitted prompt";
+const PROMPT_CONSUMER =
+  "the submitted prompt (typed text or a command's template)";
+const ESCAPE_HINT = "Write \\{{include:...}} to send a marker as written.";
+/** Skills that exist only in the host's registry have this path scheme. */
+const REGISTRY_SKILL = "skill://";
+/** Where the problems a toast has no room for are listed. */
+const listedInViewer = (remaining: number): string =>
+  `/view-prompts lists ${remaining} more under Problems.`;
+
+interface Mention {
+  start: number;
+  end: number;
+  text: string;
+}
+interface Attachments {
+  files?: { mention?: Mention }[];
+  agents?: { mention?: Mention }[];
+  skills?: { mention?: Mention }[];
+}
+interface Replacement {
+  start: number;
+  end: number;
+  length: number;
+}
+
+/**
+ * Moves the mentions that follow a replaced marker by how much the text
+ * before them grew or shrank. A mention is moved only when its offsets name
+ * its own text in the submitted prompt, which is how offsets counted in
+ * another unit than string positions are told apart.
+ */
+function shiftMentions(
+  prompt: Attachments,
+  submitted: string,
+  replacements: readonly Replacement[],
+): void {
+  for (const attachment of [
+    ...(prompt.files ?? []),
+    ...(prompt.agents ?? []),
+    ...(prompt.skills ?? []),
+  ]) {
+    const mention = attachment.mention;
+    if (
+      mention === undefined ||
+      mention.text === "" ||
+      submitted.slice(mention.start, mention.end) !== mention.text
+    ) {
+      continue;
+    }
+    const shift = replacements
+      .filter((replacement) => replacement.end <= mention.start)
+      .reduce(
+        (sum, replacement) =>
+          sum + replacement.length - (replacement.end - replacement.start),
+        0,
+      );
+    mention.start += shift;
+    mention.end += shift;
+  }
+}
 
 interface Entry {
   id: string;
   consumer: string;
   text: string | undefined;
+  /** Set for an entry that is listed but never composed. */
+  native?: boolean;
 }
 
 /** What one run of a transform left in each entry, and what it could not expand. */
@@ -65,11 +138,23 @@ interface Domain {
   readonly label: string;
   pass: Pass;
   registration: Registration | undefined;
+  /**
+   * Names the registration that composes. A registration that was replaced
+   * does nothing from the moment its successor is requested, so two of them
+   * never expand the same text twice, whether or not the host has let go of
+   * the older one.
+   */
+  active: object | undefined;
   /** When the transform was last moved, oldest first, within the current window. */
   moves: number[];
+  /** How many times the transform was moved since the plugin loaded. */
+  moved: number;
   /** Entries whose includes stay unexpanded because the transform is no longer moved. */
   unplaced: string[];
-  readonly register: () => Promise<Registration>;
+  /** Why the last move failed, until a later check finds the transform in place. */
+  moveFailure?: string;
+  /** Registers a transform that composes while `active` is the given token. */
+  readonly transform: (token: object) => Promise<Registration>;
   readonly list: () => Promise<{ id: string; text: string }[]>;
   readonly reload: () => Promise<void>;
 }
@@ -84,7 +169,11 @@ function composePass(
   try {
     for (const entry of entries()) {
       const native = entry.text ?? "";
-      if (expand === undefined || native.trim() === "") {
+      if (
+        expand === undefined ||
+        entry.native === true ||
+        native.trim() === ""
+      ) {
         pass.applied.set(entry.id, native);
         continue;
       }
@@ -112,6 +201,7 @@ async function startComposer(
   options: ServerOptions,
 ): Promise<Plugin.Cleanup> {
   const now = options.now ?? Date.now;
+  const refreshTimeoutMs = options.refreshTimeoutMs ?? REFRESH_TIMEOUT_MS;
   const stopping = new AbortController();
   const stopped = () => stopping.signal.aborted;
   const directory = resolve(context.location.directory);
@@ -123,6 +213,9 @@ async function startComposer(
   );
   let snippets: CapturedSnippets | undefined;
   let captureProblem: string | undefined;
+  let capturing: Promise<CapturedSnippets> | undefined;
+  let digest: string | undefined;
+  let promptProblems: PromptProblems | undefined;
   let published: string | undefined;
   // Until setup has registered everything there is nothing to check or report.
   let ready = false;
@@ -132,10 +225,15 @@ async function startComposer(
     label: "agent prompts",
     pass: { applied: new Map(), incomplete: [] },
     registration: undefined,
+    active: undefined,
     moves: [],
+    moved: 0,
     unplaced: [],
-    register: () =>
+    transform: (token) =>
       context.agent.transform((editor) => {
+        if (agents.active !== token) {
+          return;
+        }
         agents.pass = composePass(
           () =>
             editor.list().map((agent) => ({
@@ -161,16 +259,25 @@ async function startComposer(
     label: "skills",
     pass: { applied: new Map(), incomplete: [] },
     registration: undefined,
+    active: undefined,
     moves: [],
+    moved: 0,
     unplaced: [],
-    register: () =>
+    transform: (token) =>
       context.skill.transform((editor) => {
+        if (skills.active !== token) {
+          return;
+        }
         skills.pass = composePass(
           () =>
             editor.list().map((skill) => ({
               id: skill.id,
               consumer: `skill ${diagnosticName(skill.name)}`,
               text: skill.content,
+              // A skill that is not a file on disk, such as a built-in or
+              // MCP skill, may load its body outside the transforms; leaving
+              // all of them alone keeps every use of a skill the same.
+              native: skill.path.startsWith(REGISTRY_SKILL),
             })),
           (id, text) =>
             editor.update(id, (skill) => {
@@ -199,83 +306,152 @@ async function startComposer(
     });
   };
 
-  /** Everything currently wrong, most actionable first: a toast is cut off. */
-  const standingNotice = ():
-    { notice: PublishedNotice; details: string } | undefined => {
-    const notices: Notice[] = [];
+  /**
+   * Everything currently wrong, most actionable first: a toast is cut off.
+   * `problems` lists each one in full for the viewer and the log.
+   */
+  const standing = ():
+    { notice: PublishedNotice; problems: string[] } | undefined => {
+    const toasts: string[] = [];
+    const problems: string[] = [];
     let variant: NoticeVariant = "warning";
+    const add = (problem: string) => {
+      toasts.push(problem);
+      problems.push(problem);
+    };
     if (captureProblem !== undefined) {
-      notices.push({ toast: captureProblem, details: captureProblem });
+      add(captureProblem);
       variant = "error";
     }
     for (const domain of domains) {
       if (domain.pass.failure !== undefined) {
-        const failure = `The ${domain.label} could not be composed and keep their native text. ${domain.pass.failure}`;
-        notices.push({ toast: failure, details: failure });
+        add(
+          `The ${domain.label} could not be composed and keep their native text. ${domain.pass.failure}`,
+        );
         variant = "error";
       }
     }
     const incomplete = domains.flatMap((domain) => domain.pass.incomplete);
     if (incomplete.length > 0) {
-      notices.push(incompleteNotice(incomplete, host.name));
+      toasts.push(incompleteNotice(incomplete, listedInViewer).toast);
+      problems.push(
+        ...incomplete.flatMap(({ consumer, problems: found }) =>
+          found.map((problem) => `In ${consumer}: ${problem}`),
+        ),
+      );
     }
     for (const domain of domains) {
+      if (domain.moveFailure !== undefined) {
+        add(
+          `Prompt Composer could not move behind another plugin that changes ${domain.label}, so includes it adds are not expanded. The move is tried again at the next check. ${domain.moveFailure}`,
+        );
+      }
       if (domain.unplaced.length > 0) {
-        const unplaced = `Another plugin changes ${domain.label} after Prompt Composer, so includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}.`;
-        notices.push({ toast: unplaced, details: unplaced });
+        add(
+          `Another plugin changes ${domain.label} after Prompt Composer, so includes were not expanded in ${domain.unplaced.map(diagnosticName).join(", ")}.${
+            domain.moved >= PLACEMENT_MOVES
+              ? ` Prompt Composer moved behind it ${PLACEMENT_MOVES} times and no longer does.`
+              : ""
+          }`,
+        );
       }
     }
     if (snippets !== undefined && snippets.warnings.length > 0) {
-      notices.push(warningsNotice(snippets.warnings, host.name));
+      toasts.push(warningsNotice(snippets.warnings, listedInViewer).toast);
+      problems.push(...snippets.warnings);
     }
     if (optionsNotice !== undefined) {
-      notices.push(optionsNotice);
+      add(optionsNotice.toast);
     }
-    return notices.length === 0
+    return toasts.length === 0
       ? undefined
-      : {
-          notice: {
-            variant,
-            message: notices.map((notice) => notice.toast).join(" "),
-          },
-          details: notices.map((notice) => notice.details).join("\n"),
-        };
+      : { notice: { variant, message: toasts.join(" ") }, problems };
   };
 
   /** Logs and sends the standing notice when it differs from the last one sent. */
   const publish = () => {
-    const standing = standingNotice();
-    const key = JSON.stringify(standing?.notice);
+    const current = standing();
+    const key = JSON.stringify(current?.notice);
     if (key === published) {
       return;
     }
     published = key;
-    if (standing !== undefined) {
-      log(standing.notice.variant, standing.details);
-      send(standing.notice);
+    if (current !== undefined) {
+      log(current.notice.variant, current.problems.join("\n"));
+      send(current.notice);
     }
   };
 
+  /** One capture at a time: a slow one is waited for again instead of repeated. */
+  const capture = (): Promise<CapturedSnippets> => {
+    if (capturing === undefined) {
+      const started = captureSnippets(discovery, environment, RETRY_ADVICE);
+      capturing = started;
+      const finished = () => {
+        if (capturing === started) {
+          capturing = undefined;
+        }
+      };
+      started.then(finished, finished);
+    }
+    return capturing;
+  };
+
   const refreshSnippets = async (): Promise<void> => {
+    const unusable = (reason: string) =>
+      snippets === undefined
+        ? `${reason}, so no includes were expanded; agents, commands and skills keep their native text. ${RETRY_ADVICE}`
+        : `${reason}, so the snippets that loaded last are still used. ${RETRY_ADVICE}`;
     let captured: CapturedSnippets;
+    let capturedDigest: string;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      captured = await captureSnippets(discovery, environment, RETRY_ADVICE);
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, refreshTimeoutMs, undefined);
+      });
+      const result = await Promise.race([capture(), late]);
+      if (result === undefined) {
+        // The capture keeps running; the next check waits for it again.
+        captureProblem = unusable(
+          `Prompt files took more than ${refreshTimeoutMs / 1000} seconds to read`,
+        );
+        return;
+      }
+      captured = result;
+      capturedDigest = captured.digest();
     } catch (error) {
       captureProblem =
         snippets === undefined
           ? `${captureFailure(error)} ${RETRY_ADVICE}`
-          : `Prompt files could not be read again, so the snippets that loaded last are still used. ${RETRY_ADVICE} ${errorMessage(error)}`;
+          : `${unusable("Prompt files could not be read again")} ${errorMessage(error)}`;
       return;
+    } finally {
+      clearTimeout(timer);
     }
     captureProblem = undefined;
-    if (captured.digest === snippets?.digest) {
+    if (capturedDigest === digest) {
       return;
     }
     snippets = captured;
+    digest = capturedDigest;
     for (const domain of domains) {
       if (domain.registration !== undefined) {
         await domain.reload();
       }
+    }
+  };
+
+  /** Registers a transform for the domain and makes it the one that composes. */
+  const register = async (domain: Domain): Promise<Registration> => {
+    const token = {};
+    const previous = domain.active;
+    domain.active = token;
+    try {
+      return await domain.transform(token);
+    } catch (error) {
+      // The earlier registration, if any, composes again.
+      domain.active = previous;
+      throw error;
     }
   };
 
@@ -286,8 +462,11 @@ async function startComposer(
    * running last cannot keep rebuilding the domain.
    */
   const verifyPlacement = async (domain: Domain): Promise<void> => {
-    while (domain.registration !== undefined && !stopping.signal.aborted) {
+    while (domain.registration !== undefined && !stopped()) {
       const listed = await domain.list();
+      if (stopped()) {
+        return;
+      }
       const { applied, failure } = domain.pass;
       const misplaced =
         failure === undefined
@@ -298,21 +477,39 @@ async function startComposer(
           : [];
       if (misplaced.length === 0) {
         domain.unplaced = [];
+        domain.moveFailure = undefined;
         return;
       }
       const windowStart = now() - PLACEMENT_WINDOW_MS;
       domain.moves = domain.moves.filter((moved) => moved > windowStart);
-      if (domain.moves.length >= PLACEMENT_ATTEMPTS) {
+      if (
+        domain.moves.length >= PLACEMENT_ATTEMPTS ||
+        domain.moved >= PLACEMENT_MOVES
+      ) {
         domain.unplaced = misplaced.map(({ id }) => id);
         return;
       }
       domain.moves.push(now());
+      domain.moved += 1;
       const previous = domain.registration;
-      domain.registration = undefined;
-      // Disposed first: two registrations would expand a prompt twice, and
-      // an escaped marker would not survive the second pass.
-      await previous.dispose();
-      domain.registration = await domain.register();
+      // Registered before the earlier one is disposed, so the host never
+      // rebuilds the domain without a transform that composes. The earlier
+      // one stops composing as soon as its successor is requested.
+      try {
+        domain.registration = await register(domain);
+      } catch (error) {
+        domain.moveFailure = errorMessage(error);
+        return;
+      }
+      domain.moveFailure = undefined;
+      try {
+        await previous.dispose();
+      } catch (error) {
+        log(
+          "warning",
+          `An earlier transform for ${domain.label} could not be removed. It no longer changes anything. ${errorMessage(error)}`,
+        );
+      }
     }
   };
 
@@ -365,6 +562,14 @@ async function startComposer(
       signal: stopping.signal,
     });
     for await (const event of events) {
+      // The subscription is not limited to this location: a server shared
+      // by several projects delivers every project's updates.
+      if (
+        event.location !== undefined &&
+        event.location.directory !== context.location.directory
+      ) {
+        continue;
+      }
       // A changed plugin set re-registers the host's config transforms.
       await settle({
         refresh: false,
@@ -383,40 +588,58 @@ async function startComposer(
 
   await refreshSnippets();
   for (const domain of domains) {
-    domain.registration = await domain.register();
+    domain.registration = await register(domain);
   }
 
   await context.session.hook("prompt", async (event) => {
     await settle({ refresh: true });
     const expand = snippets?.expandLoaded;
-    if (expand === undefined || !hasIncludeMarker(event.prompt.text)) {
+    const submitted = event.prompt.text;
+    if (expand === undefined || !hasIncludeMarker(submitted)) {
       return;
     }
-    const composed = composeLoaded(event.prompt.text, PROMPT_CONSUMER, expand);
-    event.prompt.text = composed.text;
+    const replacements: Replacement[] = [];
+    const composed = composeLoaded(submitted, PROMPT_CONSUMER, expand, {
+      replaced: (start, end, replacement) =>
+        replacements.push({ start, end, length: replacement.length }),
+    });
+    if (composed.text !== submitted) {
+      event.prompt.text = composed.text;
+      shiftMentions(event.prompt, submitted, replacements);
+    }
     if (composed.problems.length > 0) {
-      const notice = incompleteNotice(
-        [{ consumer: PROMPT_CONSUMER, problems: composed.problems }],
-        host.name,
+      promptProblems = { at: now(), problems: composed.problems };
+      log(
+        "warning",
+        [
+          `Some includes were not expanded in ${PROMPT_CONSUMER}.`,
+          ...composed.problems,
+        ].join("\n- "),
       );
-      log("warning", notice.details);
-      send({ variant: "warning", message: notice.toast });
+      send({
+        variant: "warning",
+        message: `Some includes were not expanded in ${PROMPT_CONSUMER}. ${firstProblem(composed.problems, listedInViewer)} ${ESCAPE_HINT}`,
+      });
     }
   });
 
   try {
     const registration = await context.rpc.register(promptComposerRpc, {
-      status: async () => {
+      status: async (): Promise<Status> => {
         await settle({ refresh: true });
-        const standing = standingNotice();
-        return { notices: standing === undefined ? [] : [standing.notice] };
+        const current = standing();
+        return {
+          notices: current === undefined ? [] : [current.notice],
+          problems: current?.problems ?? [],
+          ...(promptProblems === undefined ? {} : { prompt: promptProblems }),
+        };
       },
     });
     emit = (notice) => registration.events.emit("notice", { ...notice });
   } catch (error) {
     log(
       "warning",
-      `Notices are only logged here because they cannot be sent to the TUI. ${errorMessage(error)}`,
+      `Notices are only written to the server's standard error because they cannot be sent to the TUI. ${errorMessage(error)}`,
     );
   }
   ready = true;

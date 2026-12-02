@@ -6,8 +6,10 @@ import { previewParts } from "../preview.ts";
 import { type ViewerKey, createTextViewer } from "../text-viewer.ts";
 import {
   type PublishedNotice,
+  type Status,
   promptComposerRpc,
   publishedNotices,
+  publishedStatus,
 } from "./rpc.ts";
 
 type Context = Plugin.Context;
@@ -20,6 +22,15 @@ const PAGING_KEYS = ["pageup", "pagedown", "home", "end"];
 const hiddenToggle = "\u0000hidden";
 const placeholder = "\u0000placeholder";
 const MAX_TOAST_LENGTH = 600;
+/** Long enough to read a problem; the host's own default suits one line. */
+export const NOTICE_DURATION_MS = 15_000;
+/** How many notices one toast holds while they arrive faster than they expire. */
+const MAX_TOAST_NOTICES = 3;
+
+export interface TuiOptions {
+  /** Injectable clock, in milliseconds, for tests. */
+  now?: () => number;
+}
 
 interface Entry {
   title: string;
@@ -39,7 +50,35 @@ const nextTurn = () =>
     setTimeout(resolve, 0);
   });
 
-async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
+const shortened = (message: string): string =>
+  message.length > MAX_TOAST_LENGTH
+    ? `${message.slice(0, MAX_TOAST_LENGTH - 1)}…`
+    : message;
+
+const listed = (problems: readonly string[]): string =>
+  problems.map((problem) => `- ${problem}`).join("\n\n");
+
+/** What the Problems entry of the viewer shows. */
+function problemsText(status: Status): string {
+  const sections = [
+    status.problems.length === 0
+      ? "No current problems."
+      : `Current problems\n\n${listed(status.problems)}`,
+  ];
+  if (status.prompt !== undefined) {
+    sections.push(
+      `The last submitted prompt with a problem (${new Date(status.prompt.at).toLocaleTimeString()})\n\n${listed(status.prompt.problems)}`,
+    );
+  }
+  return sections.join("\n\n");
+}
+
+async function startTui(
+  host: Host,
+  context: Context,
+  options: TuiOptions,
+): Promise<Plugin.Cleanup> {
+  const now = options.now ?? Date.now;
   const stopping = new AbortController();
   const { dialog, toast } = context.ui;
   const rpc = context.client.rpc(promptComposerRpc);
@@ -51,33 +90,44 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
     initial: { shown: [] as string[] },
   });
 
+  // The host shows one toast at a time and a new one takes its place, so a
+  // notice that arrives while another is still up is shown together with it.
+  let showing: { until: number; notices: PublishedNotice[] } | undefined;
   const show = (notice: PublishedNotice) => {
     setNotices((draft) => {
       draft.shown.push(notice.message);
     });
+    const standing =
+      showing !== undefined && now() < showing.until
+        ? showing.notices.filter(
+            (earlier) => earlier.message !== notice.message,
+          )
+        : [];
+    const current = [...standing, notice].slice(-MAX_TOAST_NOTICES);
+    showing = { until: now() + NOTICE_DURATION_MS, notices: current };
     toast.show({
       title: "Prompt Composer",
-      message:
-        notice.message.length > MAX_TOAST_LENGTH
-          ? `${notice.message.slice(0, MAX_TOAST_LENGTH - 1)}…`
-          : notice.message,
-      variant: notice.variant,
+      message: current.map(({ message }) => shortened(message)).join("\n\n"),
+      variant: current.some(({ variant }) => variant === "error")
+        ? "error"
+        : "warning",
+      duration: NOTICE_DURATION_MS,
     });
   };
   /**
    * Asks the server part to read prompt files again and shows what it
    * reports, once per TUI. Rejects when the server part does not answer.
    */
-  const refresh = async (): Promise<void> => {
-    const status: unknown = await rpc.status(
-      {},
-      { location: { directory: here().directory } },
+  const refresh = async (): Promise<Status> => {
+    const status = publishedStatus(
+      await rpc.status({}, { location: { directory: here().directory } }),
     );
-    for (const notice of publishedNotices(status)) {
+    for (const notice of status.notices) {
       if (!notices.shown.includes(notice.message)) {
         show(notice);
       }
     }
+    return status;
   };
   const stopNotices = rpc.events.on("notice", (event) => {
     // Events arrive from every location the server has open.
@@ -96,10 +146,11 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
 
   let paging:
     { scroll: ScrollBoxRenderable; keys: readonly ViewerKey[] } | undefined;
-  // One layer for every view: a layer lasts until the plugin unloads.
+  // One layer for every view: a layer lasts until the plugin unloads. It has
+  // no target, which the host would resolve once, before any view exists;
+  // the mode limits it to dialogs, and a key passes on while no view is open.
   context.keymap.layer(() => ({
     mode: MODAL_MODE,
-    target: () => paging?.scroll,
     commands: PAGING_KEYS.map((key) => ({
       bind: key,
       run: () => {
@@ -157,6 +208,8 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
     /** Whether the dialog that just closed was closed by the user rather than replaced. */
     const closedByUser = async (): Promise<boolean> => {
       // The host enters the modal mode for a replacing dialog a turn later.
+      // It gives no reason for a close, so a dialog the host itself cleared
+      // looks like Escape and also returns to the parent menu.
       await nextTurn();
       return current() && context.keymap.mode.current() !== MODAL_MODE;
     };
@@ -273,11 +326,11 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
       }
     };
 
-    let serverAnswered = true;
+    let status: Status | undefined;
     try {
-      await refresh();
+      status = await refresh();
     } catch {
-      serverAnswered = false;
+      // The viewer says so below.
     }
     let agents: Entry[];
     let skills: Entry[];
@@ -341,8 +394,19 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
         options: [
           { title: "Agents", value: "agents" },
           { title: "Skills", value: "skills" },
-          ...(serverAnswered
-            ? []
+          ...(status !== undefined
+            ? [
+                {
+                  title: "Problems",
+                  value: "problems",
+                  description:
+                    status.problems.length === 0 && status.prompt === undefined
+                      ? "None"
+                      : status.problems.length === 0
+                        ? "In the last submitted prompt"
+                        : `${status.problems.length} current`,
+                },
+              ]
             : [
                 {
                   title: "Prompt Composer's server part did not answer",
@@ -358,14 +422,16 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
       }
       section = picked.value;
       const stop =
-        section === "agents"
-          ? await entries(
-              "Loaded agent prompts",
-              agents,
-              "No agent prompts to show",
-              agents.some((agent) => agent.hidden),
-            )
-          : await entries("Loaded skills", skills, "No skills loaded", false);
+        section === "problems" && status !== undefined
+          ? await read("Prompt Composer problems", problemsText(status))
+          : section === "agents"
+            ? await entries(
+                "Loaded agent prompts",
+                agents,
+                "No agent prompts to show",
+                agents.some((agent) => agent.hidden),
+              )
+            : await entries("Loaded skills", skills, "No skills loaded", false);
       if (stop) {
         return;
       }
@@ -387,6 +453,7 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
               title: "Prompt Composer",
               message: `The prompt viewer stopped. ${errorMessage(error)}`,
               variant: "error",
+              duration: NOTICE_DURATION_MS,
             });
           });
         },
@@ -402,9 +469,12 @@ async function startTui(host: Host, context: Context): Promise<Plugin.Cleanup> {
 }
 
 /** The TUI plugin for one host on the generation-2 plugin API. */
-export function createTui(host: Host): Plugin.Definition {
+export function createTui(
+  host: Host,
+  options: TuiOptions = {},
+): Plugin.Definition {
   return {
     id: "prompt-composer",
-    setup: (context) => startTui(host, context),
+    setup: (context) => startTui(host, context, options),
   };
 }

@@ -37,6 +37,21 @@ export type LoadedSnippetReader = (
 export type SkippedInclude = (diagnostic: string) => void;
 
 /**
+ * Expands text a user submitted rather than a prompt file an author wrote.
+ * The text may hold pasted or generated content, so a failing include in
+ * the text itself stays as written, where an authored prompt drops it, and
+ * the size limit bounds what the includes add, whatever the size of the text.
+ * Includes inside snippets behave as everywhere else.
+ */
+export interface SubmittedText {
+  /**
+   * Receives each marker that was replaced in the text itself: its range in
+   * the submitted text and what took its place.
+   */
+  replaced?: (start: number, end: number, replacement: string) => void;
+}
+
+/**
  * One expansion, written once for both kinds of reader: it yields each
  * reference it needs and resumes with what the reader returned, or with the
  * reader's failure thrown at that point.
@@ -51,6 +66,7 @@ interface Expansion {
   includes: number;
   consumer?: string;
   skip?: SkippedInclude;
+  submitted?: SubmittedText;
   /** Set once a skipped include reported the count or nesting limit. */
   limitReported?: boolean;
 }
@@ -68,6 +84,14 @@ class IncludeLimitError extends SettingsError {}
 function promptSize(bytes: number): void {
   if (bytes > MAX_PROMPT_BYTES) {
     throw new SettingsError("The composed prompt exceeds the 256 KiB limit.");
+  }
+}
+
+function addedSize(bytes: number): void {
+  if (bytes > MAX_PROMPT_BYTES) {
+    throw new SettingsError(
+      "The includes add more than the 256 KiB limit to the prompt.",
+    );
   }
 }
 
@@ -250,6 +274,8 @@ function* expand(
 ): Expanding<string> {
   let position = 0;
   let reference: string | undefined;
+  // Only the text the user submitted, not the snippets it includes.
+  const submitted = stack.length === 0 ? context.submitted : undefined;
   const include = function* (
     marker: string,
     target: string | undefined,
@@ -283,9 +309,12 @@ function* expand(
     );
   };
   try {
-    promptSize(Buffer.byteLength(text, "utf8"));
+    if (submitted === undefined) {
+      promptSize(Buffer.byteLength(text, "utf8"));
+    }
     let result = "";
     let resultBytes = 0;
+    let addedBytes = 0;
     let lastCodeUnit = 0;
     const append = (chunk: string): void => {
       if (chunk.length === 0) {
@@ -311,12 +340,26 @@ function* expand(
       position = match.index;
       reference = undefined;
       const marker = match[0];
+      const replace = (replacement: string): void => {
+        append(replacement);
+        addedBytes += Buffer.byteLength(replacement, "utf8");
+        submitted?.replaced?.(
+          match.index,
+          match.index + marker.length,
+          replacement,
+        );
+      };
       if (marker.startsWith("\\")) {
         append(marker.slice(1));
+        submitted?.replaced?.(
+          match.index,
+          match.index + marker.length,
+          marker.slice(1),
+        );
       } else {
         reference = match.at(1);
         try {
-          append(yield* include(marker, reference));
+          replace(yield* include(marker, reference));
         } catch (error) {
           if (
             context.skip === undefined ||
@@ -333,22 +376,32 @@ function* expand(
           if (error instanceof IncludeLimitError) {
             context.limitReported = true;
           }
+          // A malformed marker always stays; its message says how to write one.
+          const kept = submitted !== undefined && reference !== undefined;
           if (!repeated) {
             context.skip(
-              diagnostic(error, context, stack, reference, source, position)
-                .message,
+              `${
+                diagnostic(error, context, stack, reference, source, position)
+                  .message
+              }${kept ? " The marker was left as written." : ""}`,
             );
           }
-          if (reference === undefined) {
+          if (reference === undefined || kept) {
             append(marker);
           }
         }
       }
-      promptSize(resultBytes);
+      if (submitted === undefined) {
+        promptSize(resultBytes);
+      } else {
+        addedSize(addedBytes);
+      }
       cursor = match.index + marker.length;
     }
     append(text.slice(cursor));
-    promptSize(resultBytes);
+    if (submitted === undefined) {
+      promptSize(resultBytes);
+    }
     return result;
   } catch (error) {
     if (!(error instanceof SettingsError) || error instanceof IncludeError) {
@@ -363,11 +416,16 @@ export async function expandWithReader(
   read: SnippetReader,
   consumer?: string,
   skip?: SkippedInclude,
+  submitted?: SubmittedText,
 ): Promise<string> {
   if (!hasIncludeMarker(text)) {
     return text;
   }
-  const expanding = expand(text, { includes: 0, consumer, skip }, []);
+  const expanding = expand(
+    text,
+    { includes: 0, consumer, skip, submitted },
+    [],
+  );
   let step = expanding.next();
   while (step.done !== true) {
     let source: PromptDependency | undefined;
@@ -388,11 +446,16 @@ export function expandWithLoadedReader(
   read: LoadedSnippetReader,
   consumer?: string,
   skip?: SkippedInclude,
+  submitted?: SubmittedText,
 ): string {
   if (!hasIncludeMarker(text)) {
     return text;
   }
-  const expanding = expand(text, { includes: 0, consumer, skip }, []);
+  const expanding = expand(
+    text,
+    { includes: 0, consumer, skip, submitted },
+    [],
+  );
   let step = expanding.next();
   while (step.done !== true) {
     let source: PromptDependency | undefined;

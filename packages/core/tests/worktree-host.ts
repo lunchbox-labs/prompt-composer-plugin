@@ -13,6 +13,7 @@ export const worktreeHost: Host = Object.freeze({
   projectDirectories: Object.freeze([".opencode"]),
   projectSearch: "worktree",
   projectPrecedence: "outermost",
+  projectDirectoryKind: "any",
   homeDirectories: Object.freeze([".opencode"]),
   env: Object.freeze({
     disableProjectConfig: Object.freeze(["OPENCODE_DISABLE_PROJECT_CONFIG"]),
@@ -21,5 +22,6 @@ export const worktreeHost: Host = Object.freeze({
   }),
   customConfigDirectory: "additional",
   trimsHome: false,
+  relativeConfigHome: "ignored",
   stripsConfigHomeLineBreaks: false,
 });

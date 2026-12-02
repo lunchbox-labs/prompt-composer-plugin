@@ -4,7 +4,10 @@ import { createTextViewer as createSurfaceViewer } from "../text-viewer.ts";
 /** The text viewer on the generation-1 TUI API. */
 export async function createTextViewer(api: TuiPluginApi) {
   const view = await createSurfaceViewer({
-    renderer: api.renderer,
+    // Read for each view, as the host's own views read them.
+    get renderer() {
+      return api.renderer;
+    },
     colors: () => {
       const theme = api.theme.current;
       return {
@@ -14,7 +17,9 @@ export async function createTextViewer(api: TuiPluginApi) {
         scrollThumb: theme.border,
       };
     },
-    signal: api.lifecycle.signal,
+    get signal() {
+      return api.lifecycle.signal;
+    },
     bindKeys: (scroll, keys) =>
       api.keymap.registerLayer({
         target: scroll,

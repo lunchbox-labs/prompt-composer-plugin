@@ -8,13 +8,31 @@ export interface FakeAgent {
 export interface FakeSkill {
   id: string;
   name?: string;
+  /** Where the skill's file is; a `skill://` path for one kept only in the registry. */
+  path?: string;
   content: string;
+}
+export interface FakeMention {
+  start: number;
+  end: number;
+  text: string;
+}
+/** What a client submits: the text and the attachments its mentions name. */
+export interface FakePrompt {
+  text: string;
+  files?: { mention?: FakeMention }[];
+  agents?: { mention?: FakeMention }[];
+  skills?: { mention?: FakeMention }[];
 }
 interface Listed {
   id: string;
 }
 type Transform<Editor> = (editor: Editor) => void;
 type EventType = "agent.updated" | "skill.updated" | "plugin.updated";
+interface FakeEvent {
+  type: EventType;
+  location: { directory: string };
+}
 
 interface AgentEditor {
   list(): FakeAgent[];
@@ -25,7 +43,7 @@ interface AgentEditor {
 interface SkillEditor {
   list(): Required<FakeSkill>[];
   get(id: string): Required<FakeSkill> | undefined;
-  add(skill: Required<FakeSkill>): void;
+  add(skill: FakeSkill): void;
   update(id: string, update: (skill: Required<FakeSkill>) => void): void;
   remove(id: string): void;
 }
@@ -44,6 +62,11 @@ class FakeDomain<Info extends Listed, Editor extends { list(): Info[] }> {
   lists = 0;
   /** Makes listing fail inside a transform, as a host fault would. */
   failing = false;
+  /** Makes the next registrations or disposals reject, as a host fault would. */
+  rejectRegister = 0;
+  rejectDispose = 0;
+  /** Every state the host built for its listeners, oldest first. */
+  readonly builds: Info[][] = [];
   private published: string | undefined;
   private readonly makeEditor: (entries: Map<string, Info>) => Editor;
   private readonly updated: () => void;
@@ -71,7 +94,9 @@ class FakeDomain<Info extends Listed, Editor extends { list(): Info[] }> {
   }
 
   notify(): void {
-    const next = JSON.stringify(this.build());
+    const built = this.build();
+    this.builds.push(built);
+    const next = JSON.stringify(built);
     if (next !== this.published) {
       this.published = next;
       this.updated();
@@ -92,10 +117,18 @@ class FakeDomain<Info extends Listed, Editor extends { list(): Info[] }> {
   }
 
   readonly transform = (transform: Transform<Editor>) => {
+    if (this.rejectRegister > 0) {
+      this.rejectRegister--;
+      return Promise.reject(new Error("The transform was not registered."));
+    }
     this.registered++;
     const remove = this.add(transform);
     return Promise.resolve({
       dispose: () => {
+        if (this.rejectDispose > 0) {
+          this.rejectDispose--;
+          return Promise.reject(new Error("The transform was not removed."));
+        }
         this.disposed++;
         remove();
         return Promise.resolve();
@@ -115,6 +148,12 @@ class FakeDomain<Info extends Listed, Editor extends { list(): Info[] }> {
   };
 }
 
+export interface FakeStatus {
+  notices: { variant: string; message: string }[];
+  problems: string[];
+  prompt?: { at: number; problems: string[] };
+}
+
 export interface FakeServerOptions {
   directory: string;
   pluginOptions?: Record<string, unknown>;
@@ -125,12 +164,16 @@ export interface FakeServerOptions {
 export function fakeServer(options: FakeServerOptions) {
   const subscribers = new Set<{
     types: readonly string[];
-    push: (type: EventType) => void;
+    push: (event: FakeEvent) => void;
   }>();
-  const emit = (type: EventType) => {
+  /**
+   * Publishes an event from a location, this one unless another directory
+   * is given: a plugin's subscription receives every location's events.
+   */
+  const emit = (type: EventType, directory: string = options.directory) => {
     for (const subscriber of subscribers) {
       if (subscriber.types.includes(type)) {
-        subscriber.push(type);
+        subscriber.push({ type, location: { directory } });
       }
     }
   };
@@ -151,7 +194,12 @@ export function fakeServer(options: FakeServerOptions) {
     (entries) => ({
       list: () => [...entries.values()],
       get: (id) => entries.get(id),
-      add: (skill) => entries.set(skill.id, { ...skill }),
+      add: (skill) =>
+        entries.set(skill.id, {
+          name: skill.id,
+          path: `/skills/${skill.id}/SKILL.md`,
+          ...skill,
+        }),
       update: (id, update) => {
         const skill = entries.get(id);
         if (skill !== undefined) {
@@ -163,7 +211,7 @@ export function fakeServer(options: FakeServerOptions) {
     () => emit("skill.updated"),
   );
   const promptHooks: ((event: {
-    prompt: { text: string };
+    prompt: FakePrompt;
   }) => Promise<void> | void)[] = [];
   const notices: { variant: string; message: string }[] = [];
   let status: (() => Promise<unknown>) | undefined;
@@ -187,12 +235,12 @@ export function fakeServer(options: FakeServerOptions) {
         signal: AbortSignal;
       }) => ({
         [Symbol.asyncIterator]() {
-          const pending: EventType[] = [];
+          const pending: FakeEvent[] = [];
           let wake: (() => void) | undefined;
           const subscriber = {
             types: subscription.types,
-            push: (type: EventType) => {
-              pending.push(type);
+            push: (event: FakeEvent) => {
+              pending.push(event);
               wake?.();
             },
           };
@@ -211,10 +259,7 @@ export function fakeServer(options: FakeServerOptions) {
                 subscribers.delete(subscriber);
                 return { done: true as const, value: undefined };
               }
-              return {
-                done: false as const,
-                value: { type: pending.shift()! },
-              };
+              return { done: false as const, value: pending.shift()! };
             },
           };
         },
@@ -223,7 +268,7 @@ export function fakeServer(options: FakeServerOptions) {
     session: {
       hook: (
         name: string,
-        callback: (event: { prompt: { text: string } }) => Promise<void> | void,
+        callback: (event: { prompt: FakePrompt }) => Promise<void> | void,
       ) => {
         if (name === "prompt") {
           promptHooks.push(callback);
@@ -269,22 +314,22 @@ export function fakeServer(options: FakeServerOptions) {
     },
     /** Admits a prompt as the host does and returns the text the session receives. */
     async prompt(text: string): Promise<string> {
-      const event = { prompt: { text } };
+      return (await this.submit({ text })).text;
+    },
+    /** Admits a prompt with its attachments and returns what the session receives. */
+    async submit(prompt: FakePrompt): Promise<FakePrompt> {
+      const event = { prompt: structuredClone(prompt) };
       for (const hook of promptHooks) {
         await hook(event);
       }
-      return event.prompt.text;
+      return event.prompt;
     },
     /** Calls the plugin's `status` RPC method as a TUI would. */
-    async status(): Promise<{
-      notices: { variant: string; message: string }[];
-    }> {
+    async status(): Promise<FakeStatus> {
       if (status === undefined) {
         throw new Error("The status method is not registered.");
       }
-      return (await status()) as {
-        notices: { variant: string; message: string }[];
-      };
+      return (await status()) as FakeStatus;
     },
     /** The agents the host would serve now, by id. */
     systems(): Record<string, string | undefined> {

@@ -64,22 +64,22 @@ test("the capture digest changes with what a later expansion would produce", asy
   const f = await fixture(t);
   await f.write("body.md", "First");
   const first = await f.capture();
-  assert.equal((await f.capture()).digest, first.digest);
+  assert.equal((await f.capture()).digest(), first.digest());
 
   await f.write("body.md", "Second");
   const edited = await f.capture();
-  assert.notEqual(edited.digest, first.digest);
+  assert.notEqual(edited.digest(), first.digest());
 
   await f.write("unused.md", "New");
   const added = await f.capture();
-  assert.notEqual(added.digest, edited.digest);
+  assert.notEqual(added.digest(), edited.digest());
 
   await rm(join(f.prompts, "unused.md"));
-  assert.equal((await f.capture()).digest, edited.digest);
+  assert.equal((await f.capture()).digest(), edited.digest());
 
   // An unreadable snippet is part of what expansion would report.
   await mkdir(join(f.prompts, "broken.md"));
   const broken = await f.capture();
-  assert.notEqual(broken.digest, edited.digest);
-  assert.equal((await f.capture()).digest, broken.digest);
+  assert.notEqual(broken.digest(), edited.digest());
+  assert.equal((await f.capture()).digest(), broken.digest());
 });

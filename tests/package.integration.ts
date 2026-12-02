@@ -135,7 +135,7 @@ host.skills.add((editor) => { editor.add({ id: 'check', name: 'check', content: 
 await until(() => host.systems().review === 'Packed rules', 'the agent is composed');
 await until(() => host.contents().check === 'Skill Packed rules', 'the skill is composed');
 assert.equal(await host.prompt('{{include:rules.md}} $ARGUMENTS $1'), 'Packed rules $ARGUMENTS $1');
-assert.deepEqual(await host.status(), { notices: [] });
+assert.deepEqual(await host.status(), { notices: [], problems: [] });
 assert.deepEqual(host.notices, []);
 stopServer();
 const ui = fakeTui({ directory: '/remote/project' });
@@ -151,7 +151,7 @@ for (const [section, list, entry, expected] of [
 ]) {
   command.run();
   await shows('View prompts');
-  assert.deepEqual(ui.titles(), ['Agents', 'Skills']);
+  assert.deepEqual(ui.titles(), ['Agents', 'Skills', 'Problems']);
   ui.pick(section);
   await shows(list);
   ui.pick(entry);
@@ -250,6 +250,13 @@ for (const host of Object.values(hosts)) {
         "docs/examples/skill-guidance/README.md",
         `docs/examples/skill-guidance/${projectDirectory}/skills/verification/SKILL.md`,
         `docs/examples/skill-guidance/${projectDirectory}/prompts/verification.md`,
+        // The OpenCode examples load the plugin themselves.
+        ...(host.pluginApi === 2
+          ? ["review", "skill-guidance"].map(
+              (example) =>
+                `docs/examples/${example}/${projectDirectory}/opencode.jsonc`,
+            )
+          : []),
       ]) {
         assert.ok(
           files.some((file) => file.path === path),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs, { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
@@ -857,4 +857,132 @@ test("prompts in the managed directory replace every other directory's", async (
     result.files.get("evidence.md")?.path,
     join(managed, "prompts/evidence.md"),
   );
+});
+
+test("OpenCode reads no project directory when the session directory is its global or managed directory", async (t) => {
+  const f = await opencodeFixture(t);
+  await mkdir(join(f.global, ".opencode/prompts"), { recursive: true });
+  const managed = join(f.outer, "managed");
+  await mkdir(managed);
+  const host = {
+    ...opencode,
+    systemDirectory: { darwin: managed, linux: managed, windows: "managed" },
+  };
+  const environment = { ...f.env, ProgramData: f.outer };
+  // A link to the global directory is the global directory.
+  const linked = join(f.root, "linked");
+  await symlink(f.global, linked, "junction");
+  for (const directory of [f.global, linked, managed]) {
+    assert.deepEqual(
+      await discoveryDirectories(
+        { directory, worktree: directory, host },
+        environment,
+      ),
+      [f.global, managed],
+      directory,
+    );
+  }
+  // Below the managed directory the project lookup runs as usual.
+  const below = join(managed, "child");
+  await mkdir(below);
+  assert.deepEqual(
+    f.within(
+      await discoveryDirectories(
+        { directory: below, worktree: below, host },
+        environment,
+      ),
+    ),
+    [f.global, join(f.outer, ".opencode"), managed],
+  );
+});
+
+test("OpenCode skips a project directory that resolves to one of its global directories", async (t) => {
+  const f = await opencodeFixture(t);
+  const home = join(f.root, "home");
+  await mkdir(join(home, ".agents"), { recursive: true });
+  await rm(join(f.project, ".opencode"), { recursive: true });
+  await symlink(f.global, join(f.project, ".opencode"), "junction");
+  await rm(join(f.nested, ".opencode"), { recursive: true });
+  await symlink(join(home, ".agents"), join(f.nested, ".opencode"), "junction");
+  const deeper = join(f.nested, "deeper");
+  await mkdir(join(deeper, ".opencode"), { recursive: true });
+  assert.deepEqual(
+    f.within(
+      await discoveryDirectories(
+        { directory: deeper, worktree: f.project, host: opencode },
+        { ...f.env, OPENCODE_TEST_HOME: home },
+        undefined,
+        "linux",
+      ),
+    ),
+    [f.global, join(f.outer, ".opencode"), join(deeper, ".opencode")],
+  );
+});
+
+test("OpenCode reads a project config directory only when it is a directory", async (t) => {
+  const f = await opencodeFixture(t);
+  await rm(join(f.project, ".opencode"), { recursive: true });
+  await writeFile(join(f.project, ".opencode"), "not a directory");
+  const context = { directory: f.project, worktree: f.project, host: opencode };
+  assert.deepEqual(
+    f.within(await discoveryDirectories(context, f.env, undefined, "linux")),
+    [f.global, join(f.outer, ".opencode")],
+  );
+  const warnings: string[] = [];
+  const result = await discoverPrompts(context, f.env, (warning) =>
+    warnings.push(warning),
+  );
+  assert.equal(
+    result.files.get("evidence.md")?.path,
+    join(f.outer, ".opencode/prompts/evidence.md"),
+  );
+  assert.deepEqual(warnings, []);
+});
+
+test("a host that reads whatever has the project directory's name still does", async (t) => {
+  const f = await fixture(t);
+  await rm(join(f.nested, ".opencode"), { recursive: true });
+  await writeFile(join(f.nested, ".opencode"), "not a directory");
+  await mkdir(join(f.global, ".opencode"));
+  const context = (directory: string) => ({
+    directory,
+    worktree: directory,
+    host: worktreeHost,
+  });
+  assert.equal(
+    (await discoveryDirectories(context(f.nested), f.env)).includes(
+      join(f.nested, ".opencode"),
+    ),
+    true,
+  );
+  // Nor does its global directory end the project lookup.
+  assert.equal(
+    (await discoveryDirectories(context(f.global), f.env)).includes(
+      join(f.global, ".opencode"),
+    ),
+    true,
+  );
+});
+
+test("OpenCode uses a relative XDG_CONFIG_HOME against the working directory", async (t) => {
+  const f = await opencodeFixture(t);
+  const [global] = await discoveryDirectories(
+    { directory: f.project, worktree: f.project, host: opencode },
+    { XDG_CONFIG_HOME: "relative/config" },
+    undefined,
+    "linux",
+  );
+  assert.equal(global, resolve("relative/config", "opencode"));
+  const [fallback] = await discoveryDirectories(
+    { directory: f.project, worktree: f.project, host: opencode },
+    { XDG_CONFIG_HOME: "" },
+    undefined,
+    "linux",
+  );
+  assert.equal(fallback, join(homedir(), ".config", "opencode"));
+  const [ignored] = await discoveryDirectories(
+    { directory: f.project, worktree: f.project, host: worktreeHost },
+    { XDG_CONFIG_HOME: "relative/config" },
+  );
+  assert.equal(ignored, join(homedir(), ".config", "opencode"));
 });

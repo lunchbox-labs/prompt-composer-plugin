@@ -1,4 +1,5 @@
 import { errorMessage } from "./errors.ts";
+import type { SubmittedText } from "./include-core.ts";
 
 /** Problems in one consumer, in the order they were found. */
 export interface IncompleteConsumer {
@@ -49,12 +50,17 @@ export function composeLoaded(
     text: string,
     consumer: string,
     skip: (problem: string) => void,
+    submitted?: SubmittedText,
   ) => string,
+  submitted?: SubmittedText,
 ): { text: string; problems: string[] } {
   const problems: string[] = [];
   try {
-    const composed = expand(text, consumer, (problem) =>
-      problems.push(problem),
+    const composed = expand(
+      text,
+      consumer,
+      (problem) => problems.push(problem),
+      submitted,
     );
     return { text: composedOrNative(text, composed, problems), problems };
   } catch (error) {
@@ -63,20 +69,29 @@ export function composeLoaded(
   }
 }
 
-/** The first problem in full, then how many more the log lists. */
-export function firstProblem(
-  problems: readonly string[],
-  product: string,
-): string {
+/**
+ * Where the problems a toast has no room for are listed: the log of the
+ * product named by a string, or the sentence a function returns for their
+ * number.
+ */
+export type More = string | ((remaining: number) => string);
+
+/** The first problem in full, then where the others are listed. */
+export function firstProblem(problems: readonly string[], more: More): string {
   const remaining = problems.length - 1;
-  return remaining === 0
-    ? (problems[0] ?? "")
-    : `${problems[0]} See the ${product} log for ${remaining} more.`;
+  if (remaining === 0) {
+    return problems[0] ?? "";
+  }
+  return `${problems[0]} ${
+    typeof more === "string"
+      ? `See the ${more} log for ${remaining} more.`
+      : more(remaining)
+  }`;
 }
 
 export function incompleteNotice(
   incomplete: readonly IncompleteConsumer[],
-  product: string,
+  product: More,
 ): Notice {
   const problems = incomplete.flatMap(({ consumer, problems }) =>
     problems.map((problem) => `${consumer}: ${problem}`),
@@ -93,7 +108,7 @@ export function incompleteNotice(
 
 export function warningsNotice(
   warnings: readonly string[],
-  product: string,
+  product: More,
 ): Notice {
   return {
     toast: firstProblem(warnings, product),

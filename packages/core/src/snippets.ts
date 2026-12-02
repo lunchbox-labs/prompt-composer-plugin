@@ -11,6 +11,7 @@ import {
   type PromptDependency,
   type SkippedInclude,
   SnippetChangedError,
+  type SubmittedText,
   expandWithLoadedReader,
   expandWithReader,
   readSnippet,
@@ -29,6 +30,7 @@ export type ExpandLoaded = (
   text: string,
   consumer: string,
   skip: SkippedInclude,
+  submitted?: SubmittedText,
 ) => string;
 export interface CapturedSnippets {
   expand: Expand;
@@ -36,8 +38,11 @@ export interface CapturedSnippets {
   expandLoaded: ExpandLoaded;
   /** What capture left out or could not confirm; composition still uses the rest. */
   warnings: readonly string[];
-  /** Changes whenever a later capture would expand or warn differently. */
-  digest: string;
+  /**
+   * Changes whenever a later capture would expand or warn differently.
+   * Computed on request: only a caller that captures again compares it.
+   */
+  digest: () => string;
 }
 type Captured = { source: PromptDependency } | { error: unknown };
 interface FailedRead {
@@ -147,8 +152,8 @@ async function captureOnce(
         consumer,
         skipInclude,
       ),
-    expandLoaded: (text, consumer, skipInclude) =>
-      expandWithLoadedReader(text, lookup, consumer, skipInclude),
+    expandLoaded: (text, consumer, skipInclude, submitted) =>
+      expandWithLoadedReader(text, lookup, consumer, skipInclude, submitted),
     identity: [
       inventory.directories,
       [...captured].map(([reference, entry]) =>
@@ -195,9 +200,10 @@ export async function captureSnippets(
       expand: attempted.expand,
       expandLoaded: attempted.expandLoaded,
       warnings,
-      digest: createHash("sha256")
-        .update(JSON.stringify([attempted.identity, warnings]))
-        .digest("hex"),
+      digest: () =>
+        createHash("sha256")
+          .update(JSON.stringify([attempted.identity, warnings]))
+          .digest("hex"),
     };
   }
 }

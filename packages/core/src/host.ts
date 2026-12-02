@@ -21,6 +21,21 @@ export interface Host {
    * nearest the session directory, or the outermost one.
    */
   readonly projectPrecedence: "nearest" | "outermost";
+  /**
+   * What the host accepts as a project config directory: anything with that
+   * name, or only a directory (or a link to one).
+   */
+  readonly projectDirectoryKind: "any" | "directory";
+  /**
+   * Set when the host keeps its global directories out of the project
+   * lookup. It then reads no project directory when the session directory
+   * is its global or managed config directory, and skips a project directory
+   * that resolves to one of those or to one of these directories under the
+   * home directory.
+   */
+  readonly projectLookupExcludes?: {
+    readonly homeDirectories: readonly string[];
+  };
   /** Config directories the host reads under the home directory, in load order. */
   readonly homeDirectories: readonly string[];
   /**
@@ -52,6 +67,11 @@ export interface Host {
   readonly customConfigDirectory: "additional" | "replaces-global";
   /** Whether the host trims surrounding whitespace from its home directory. */
   readonly trimsHome: boolean;
+  /**
+   * Whether a relative XDG_CONFIG_HOME is used, against the working
+   * directory, or ignored like an unset one.
+   */
+  readonly relativeConfigHome: "used" | "ignored";
   /** Whether line breaks are removed from XDG_CONFIG_HOME before it is used. */
   readonly stripsConfigHomeLineBreaks: boolean;
   /**
@@ -68,6 +88,10 @@ export const opencode: Host = Object.freeze({
   projectDirectories: Object.freeze([".opencode"]),
   projectSearch: "filesystem-root",
   projectPrecedence: "nearest",
+  projectDirectoryKind: "directory",
+  projectLookupExcludes: Object.freeze({
+    homeDirectories: Object.freeze([".claude", ".agents"]),
+  }),
   // OpenCode 2 has no separate home lookup; ~/.opencode is read as a project
   // ancestor when the session directory is under the home directory.
   homeDirectories: Object.freeze([]),
@@ -86,6 +110,7 @@ export const opencode: Host = Object.freeze({
   }),
   customConfigDirectory: "replaces-global",
   trimsHome: false,
+  relativeConfigHome: "used",
   stripsConfigHomeLineBreaks: false,
 });
 
@@ -99,6 +124,7 @@ export const kilo: Host = Object.freeze({
   projectDirectories: Object.freeze([".kilocode", ".kilo"]),
   projectSearch: "worktree",
   projectPrecedence: "outermost",
+  projectDirectoryKind: "any",
   homeDirectories: Object.freeze([".kilocode", ".kilo"]),
   env: Object.freeze({
     disableProjectConfig: Object.freeze(["KILO_DISABLE_PROJECT_CONFIG"]),
@@ -107,6 +133,7 @@ export const kilo: Host = Object.freeze({
   }),
   customConfigDirectory: "additional",
   trimsHome: true,
+  relativeConfigHome: "ignored",
   // The exception: Kilo 7.8.27 itself uses the value as given, but a line
   // break pasted into the variable never names a real directory.
   stripsConfigHomeLineBreaks: true,

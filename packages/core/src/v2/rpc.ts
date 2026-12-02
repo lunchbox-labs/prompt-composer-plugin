@@ -8,6 +8,24 @@ export interface PublishedNotice {
   message: string;
 }
 
+/** The latest submitted prompt whose includes had a problem. */
+export interface PromptProblems {
+  /** When the prompt was submitted, in milliseconds since the epoch. */
+  at: number;
+  problems: string[];
+}
+
+/** What the `status` method answers. */
+export interface Status {
+  /** What to show now, shortened for a toast. */
+  notices: PublishedNotice[];
+  /** Every current problem in full. */
+  problems: string[];
+  prompt?: PromptProblems;
+}
+
+const problemsSchema = { type: "array", items: { type: "string" } } as const;
+
 const noticeSchema = {
   type: "object",
   properties: {
@@ -21,7 +39,8 @@ const noticeSchema = {
 /**
  * How the TUI part reaches the server part: the server plugin cannot show
  * toasts, so it publishes its notices here, and the viewer asks it to read
- * prompt files again before listing what is loaded.
+ * prompt files again and for every current problem before listing what is
+ * loaded.
  */
 export const promptComposerRpc = {
   id: "prompt-composer",
@@ -30,8 +49,17 @@ export const promptComposerRpc = {
       input: { type: "object", additionalProperties: false },
       output: {
         type: "object",
-        properties: { notices: { type: "array", items: noticeSchema } },
-        required: ["notices"],
+        properties: {
+          notices: { type: "array", items: noticeSchema },
+          problems: problemsSchema,
+          prompt: {
+            type: "object",
+            properties: { at: { type: "number" }, problems: problemsSchema },
+            required: ["at", "problems"],
+            additionalProperties: false,
+          },
+        },
+        required: ["notices", "problems"],
         additionalProperties: false,
       },
     },
@@ -62,4 +90,33 @@ export function publishedNotices(value: unknown): PublishedNotice[] {
   return Array.isArray(listed)
     ? listed.flatMap((entry: unknown) => publishedNotice(entry) ?? [])
     : [];
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
+
+/** A `status` result, ignoring anything it should not hold. */
+export function publishedStatus(value: unknown): Status {
+  if (typeof value !== "object" || value === null) {
+    return { notices: [], problems: [] };
+  }
+  const prompt: unknown = "prompt" in value ? value.prompt : undefined;
+  const at: unknown =
+    typeof prompt === "object" && prompt !== null && "at" in prompt
+      ? prompt.at
+      : undefined;
+  const promptProblems =
+    typeof prompt === "object" && prompt !== null && "problems" in prompt
+      ? strings(prompt.problems)
+      : [];
+  return {
+    notices: publishedNotices(value),
+    problems: strings("problems" in value ? value.problems : undefined),
+    ...(typeof at === "number" && promptProblems.length > 0
+      ? { prompt: { at, problems: promptProblems } }
+      : {}),
+  };
 }

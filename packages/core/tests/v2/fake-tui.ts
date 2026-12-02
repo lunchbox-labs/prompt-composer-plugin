@@ -30,6 +30,11 @@ interface Notice {
   variant: string;
   message: string;
 }
+export interface FakeStatus {
+  notices: Notice[];
+  problems?: string[];
+  prompt?: { at: number; problems: string[] };
+}
 export interface FakeAgent {
   id: string;
   system?: string;
@@ -52,8 +57,14 @@ export function fakeTui(options: FakeTuiOptions = {}) {
   const directory = options.directory ?? "/work/project";
   const stored = options.stored ?? new Map<string, object>();
   const memory = new Map<string, object>();
-  const toasts: { title?: string; message: string; variant?: string }[] = [];
+  const toasts: {
+    title?: string;
+    message: string;
+    variant?: string;
+    duration?: number;
+  }[] = [];
   const layers: (() => Layer)[] = [];
+
   const connected = new Set<() => void>();
   const noticeHandlers = new Set<
     (event: { location: { directory: string }; data: unknown }) => void
@@ -90,7 +101,7 @@ export function fakeTui(options: FakeTuiOptions = {}) {
     agents: [] as FakeAgent[],
     skills: [] as FakeSkill[],
     /** What the server part answers; a rejection when it is an Error. */
-    status: { notices: [] as Notice[] } as { notices: Notice[] } | Error,
+    status: { notices: [], problems: [] } as FakeStatus | Error,
     statusCalls: [] as unknown[],
     syncFailure: undefined as Error | undefined,
     /** Makes the client hold no list after a sync, as before its first load. */
@@ -187,14 +198,24 @@ export function fakeTui(options: FakeTuiOptions = {}) {
     },
     keymap: {
       layer: (factory: () => Layer) => {
-        layers.push(factory);
+        // As in the host, a layer's target is resolved once, when the layer
+        // is registered, and a target that resolves to nothing registers
+        // nothing.
+        const { target } = factory();
+        if (target === undefined || target() !== undefined) {
+          layers.push(factory);
+        }
       },
       mode: { current: () => mode },
     },
     ui: {
       toast: {
-        show: (toast: { title?: string; message: string; variant?: string }) =>
-          toasts.push(toast),
+        show: (toast: {
+          title?: string;
+          message: string;
+          variant?: string;
+          duration?: number;
+        }) => toasts.push(toast),
       },
       dialog: {
         alert: ({ title, message }: { title: string; message: string }) =>
@@ -301,14 +322,11 @@ export function fakeTui(options: FakeTuiOptions = {}) {
     interrupt() {
       present({ kind: "alert", title: "Elsewhere", message: "" }, () => {});
     },
-    /** Presses a key while the view's scroll box has focus. */
+    /** Presses a key in the host's current input mode. */
     press(key: string): "unbound" | "handled" | "passed" {
       for (const factory of layers) {
         const layer = factory();
-        if (
-          layer.mode !== mode ||
-          (layer.target?.() ?? undefined) === undefined
-        ) {
+        if (layer.mode !== mode) {
           continue;
         }
         const bound = layer.commands?.find((entry) => entry.bind === key);

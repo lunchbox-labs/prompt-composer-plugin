@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { opencode } from "../../src/host.ts";
-import { createTui } from "../../src/v2/tui.ts";
+import { NOTICE_DURATION_MS, createTui } from "../../src/v2/tui.ts";
 import { until } from "./fake-server.ts";
 import { type FakeTuiOptions, fakeTui } from "./fake-tui.ts";
 
@@ -10,6 +10,7 @@ const here = { directory: "/work/project" };
 
 async function started(t: TestContext, options: FakeTuiOptions = {}) {
   const tui = fakeTui(options);
+  const clock = { now: 1_000_000 };
   tui.state.agents = [
     { id: "build", system: "Build things." },
     { id: "plan" },
@@ -19,7 +20,9 @@ async function started(t: TestContext, options: FakeTuiOptions = {}) {
     { id: "verify", name: "verify", content: "# Verify\n\nRun the checks." },
     { id: "remote", name: "remote", content: "" },
   ];
-  const cleanup = await createTui(opencode).setup(tui.context);
+  const cleanup = await createTui(opencode, { now: () => clock.now }).setup(
+    tui.context,
+  );
   const stop = () => (typeof cleanup === "function" ? cleanup() : undefined);
   t.after(stop);
   const shows = (title: string) =>
@@ -32,6 +35,7 @@ async function started(t: TestContext, options: FakeTuiOptions = {}) {
     });
   return {
     tui,
+    clock,
     stop,
     shows,
     closes,
@@ -58,7 +62,7 @@ test("the viewer shows loaded agents and skills and goes back one level on Escap
     message: "Reading loaded agent prompts and skills…",
   });
   await shows("View prompts");
-  assert.deepEqual(tui.titles(), ["Agents", "Skills"]);
+  assert.deepEqual(tui.titles(), ["Agents", "Skills", "Problems"]);
   assert.equal(tui.state.syncs, 1);
 
   tui.pick("Agents");
@@ -112,6 +116,67 @@ test("the viewer shows loaded agents and skills and goes back one level on Escap
   tui.escape();
   await closes();
   assert.deepEqual(tui.toasts, []);
+});
+
+test("the viewer lists every current problem and the last prompt's in full", async (t) => {
+  const { tui, shows, view } = await started(t);
+  view();
+  await shows("View prompts");
+  assert.deepEqual((tui.dialog() as { options: unknown[] }).options.at(-1), {
+    title: "Problems",
+    value: "problems",
+    description: "None",
+  });
+  tui.pick("Problems");
+  await shows("Prompt Composer problems");
+  assert.equal((tui.dialog() as { text: string }).text, "No current problems.");
+  tui.escape();
+  await shows("View prompts");
+  assert.equal((tui.dialog() as { current?: string }).current, "problems");
+  tui.escape();
+
+  const at = Date.UTC(2026, 0, 2, 3, 4, 5);
+  tui.state.status = {
+    notices: [],
+    problems: [],
+    prompt: { at, problems: ['Prompt "c.md" does not exist.'] },
+  };
+  view();
+  await shows("View prompts");
+  assert.equal(
+    (tui.dialog() as { options: { description?: string }[] }).options.at(-1)
+      ?.description,
+    "In the last submitted prompt",
+  );
+  tui.escape();
+
+  tui.state.status = {
+    notices: [{ variant: "warning", message: "First. And 1 more." }],
+    problems: [
+      'In agent "review": Prompt "a.md" does not exist.',
+      'In agent "review": Prompt "b.md" does not exist.',
+    ],
+    prompt: { at, problems: ['Prompt "c.md" does not exist.'] },
+  };
+  view();
+  await shows("View prompts");
+  assert.equal(
+    (tui.dialog() as { options: { description?: string }[] }).options.at(-1)
+      ?.description,
+    "2 current",
+  );
+  tui.pick("Problems");
+  await shows("Prompt Composer problems");
+  assert.equal(
+    (tui.dialog() as { text: string }).text,
+    [
+      "Current problems",
+      '- In agent "review": Prompt "a.md" does not exist.',
+      '- In agent "review": Prompt "b.md" does not exist.',
+      `The last submitted prompt with a problem (${new Date(at).toLocaleTimeString()})`,
+      '- Prompt "c.md" does not exist.',
+    ].join("\n\n"),
+  );
 });
 
 test("the hidden-agent choice applies at once and is kept for the next TUI", async (t) => {
@@ -300,9 +365,12 @@ test("the viewer asks the server part to read prompt files first and says when i
 
 test("paging keys scroll the open view and pass through otherwise", async (t) => {
   const { tui, shows, view } = await started(t);
+  assert.equal(tui.press("pagedown"), "unbound");
   view();
   await shows("View prompts");
-  assert.equal(tui.press("pagedown"), "unbound");
+  await until(() => tui.mode === "modal", "the dialog mode is active");
+  // A dialog without a view: the key goes on to whatever else binds it.
+  assert.equal(tui.press("pagedown"), "passed");
   tui.pick("Agents");
   await shows("Loaded agent prompts");
   tui.pick("Agent: build");
@@ -320,17 +388,20 @@ test("paging keys scroll the open view and pass through otherwise", async (t) =>
   tui.escape();
   await shows("Loaded agent prompts");
   await until(() => tui.mode === "modal", "the dialog mode is active");
-  assert.equal(tui.press("pagedown"), "unbound");
+  assert.equal(tui.press("pagedown"), "passed");
 });
 
 test("standing notices are shown at start and after a reconnect, once each", async (t) => {
   const tui = fakeTui();
+  const clock = { now: 1_000_000 };
   tui.state.status = {
     notices: [
       { variant: "warning", message: "Some includes were not expanded." },
     ],
   };
-  const cleanup = await createTui(opencode).setup(tui.context);
+  const cleanup = await createTui(opencode, { now: () => clock.now }).setup(
+    tui.context,
+  );
   t.after(() => (typeof cleanup === "function" ? cleanup() : undefined));
   await until(() => tui.toasts.length === 1, "the notice is shown");
   assert.deepEqual(tui.toasts, [
@@ -338,6 +409,7 @@ test("standing notices are shown at start and after a reconnect, once each", asy
       title: "Prompt Composer",
       message: "Some includes were not expanded.",
       variant: "warning",
+      duration: NOTICE_DURATION_MS,
     },
   ]);
   tui.reconnect();
@@ -348,6 +420,7 @@ test("standing notices are shown at start and after a reconnect, once each", asy
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(tui.toasts.length, 1);
 
+  clock.now += NOTICE_DURATION_MS;
   tui.state.status = {
     notices: [
       { variant: "warning", message: "Some includes were not expanded." },
@@ -357,6 +430,36 @@ test("standing notices are shown at start and after a reconnect, once each", asy
   tui.reconnect();
   await until(() => tui.toasts.length === 2, "the new notice is shown");
   assert.equal(tui.toasts[1].variant, "error");
+  assert.equal(tui.toasts[1].message, "Prompt files could not be read.");
+});
+
+test("a notice that arrives while another is up is shown together with it", async (t) => {
+  const { tui, clock } = await started(t);
+  tui.notify({ variant: "error", message: "Standing" }, here);
+  clock.now += NOTICE_DURATION_MS - 1;
+  tui.notify({ variant: "warning", message: "From a prompt" }, here);
+  assert.deepEqual(tui.toasts.at(-1), {
+    title: "Prompt Composer",
+    message: "Standing\n\nFrom a prompt",
+    variant: "error",
+    duration: NOTICE_DURATION_MS,
+  });
+  // The same notice again is not listed twice, and the oldest gives way.
+  tui.notify({ variant: "warning", message: "From a prompt" }, here);
+  assert.equal(tui.toasts.at(-1)?.message, "Standing\n\nFrom a prompt");
+  tui.notify({ variant: "warning", message: "Third" }, here);
+  tui.notify({ variant: "warning", message: "Fourth" }, here);
+  assert.deepEqual(tui.toasts.at(-1), {
+    title: "Prompt Composer",
+    message: "From a prompt\n\nThird\n\nFourth",
+    variant: "warning",
+    duration: NOTICE_DURATION_MS,
+  });
+
+  // Once the toast has gone, the next notice stands alone.
+  clock.now += NOTICE_DURATION_MS;
+  tui.notify({ variant: "warning", message: "Later" }, here);
+  assert.equal(tui.toasts.at(-1)?.message, "Later");
 });
 
 test("a server part that does not answer at start shows nothing and does not stop the plugin", async (t) => {
@@ -370,14 +473,16 @@ test("a server part that does not answer at start shows nothing and does not sto
 });
 
 test("notices the server part sends are shown for this location only", async (t) => {
-  const { tui } = await started(t);
+  const { tui, clock } = await started(t);
   tui.notify(
     { variant: "warning", message: "Elsewhere" },
     { directory: "/work/other" },
   );
   assert.deepEqual(tui.toasts, []);
   tui.notify({ variant: "warning", message: "Here" }, here);
+  clock.now += NOTICE_DURATION_MS;
   tui.notify({ variant: "error", message: "Here too" }, here);
+  clock.now += NOTICE_DURATION_MS;
   tui.notify({ variant: "info", message: "Not a notice" }, here);
   tui.notify("nonsense", here);
   assert.deepEqual(
