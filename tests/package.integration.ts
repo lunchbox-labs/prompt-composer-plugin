@@ -177,7 +177,8 @@ for (const host of Object.values(hosts)) {
   ];
   test(
     `packed ${host.profile.name} plugin installs independently and exposes working include-only runtime and declarations`,
-    { timeout: 180_000 },
+    // Long enough for the install below plus the pack and consumer runs.
+    { timeout: 480_000 },
     async (t) => {
       const root = await mkdtemp(join(tmpdir(), "prompt-package-"));
       t.after(() => rm(root, { recursive: true, force: true }));
@@ -277,7 +278,9 @@ for (const host of Object.values(hosts)) {
           `${host.pluginPackage}@${pluginVersion}`,
           `@types/node@${nodeTypes}`,
         ],
-        { timeout: 120_000, signal: t.signal },
+        // OpenCode's plugin API package pulls in a large dependency tree,
+        // which takes minutes to install on a Windows runner.
+        { timeout: 360_000, signal: t.signal },
       );
       const project = join(root, "project");
       await mkdir(join(project, projectDirectory, "prompts"), {

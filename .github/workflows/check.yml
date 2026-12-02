@@ -18,7 +18,9 @@ jobs:
         # instead of main's run after the merge.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # The packed-package test installs each host's plugin API package, and OpenCode's
+    # takes several minutes on Windows.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
