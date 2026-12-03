@@ -1,7 +1,7 @@
 # Kilo Prompt Composer
 
 > [!WARNING]
-> Prompt Composer is no longer maintained, and this package's 0.3 release gets no further updates. To share prompt text without it, reference a file with `{file:path}` in a string in `kilo.jsonc`, such as an agent's prompt. `{file:}` is not substituted in Markdown agent, command and skill bodies.
+> Deprecated.
 
 Share reusable prompt text across native Kilo CLI agents, commands and on-demand skills with explicit inline includes.
 
