@@ -1,5 +1,8 @@
 # Kilo Prompt Composer
 
+> [!WARNING]
+> Deprecated.
+
 Share reusable prompt text across native Kilo CLI agents, commands and on-demand skills with explicit inline includes.
 
 Requires Node **22.18+**. Tested with Kilo CLI **7.8.x**, starting at **7.8.27**.

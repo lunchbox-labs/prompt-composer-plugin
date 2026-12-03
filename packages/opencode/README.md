@@ -1,5 +1,8 @@
 # OpenCode Prompt Composer
 
+> [!WARNING]
+> Deprecated.
+
 Share reusable prompt text across native OpenCode agents, commands and on-demand skills with explicit inline includes.
 
 Requires Node **22.18+**. Tested with OpenCode **1.19.x**, starting at **1.19.0**.

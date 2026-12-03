@@ -1,5 +1,8 @@
 # Prompt Composer
 
+> [!WARNING]
+> Deprecated.
+
 Share reusable text across native agents, commands and on-demand skills with explicit inline includes, in OpenCode and Kilo CLI. These guides describe the current repository; published packages may differ.
 
 | Host | Package | Versions |
