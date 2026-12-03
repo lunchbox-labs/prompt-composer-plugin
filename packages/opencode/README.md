@@ -1,5 +1,8 @@
 # OpenCode Prompt Composer
 
+> [!WARNING]
+> Prompt Composer is no longer maintained and has no release for OpenCode 2. This package's 0.3 release for OpenCode 1 gets no further updates. To share prompt text without it, reference files with `{file:path}` in strings in `opencode.jsonc`, such as an agent's prompt; one string can hold several references.
+
 Share reusable prompt text across native OpenCode agents, commands and on-demand skills with explicit inline includes.
 
 Requires Node **22.18+**. Tested with OpenCode **1.19.x**, starting at **1.19.0**.

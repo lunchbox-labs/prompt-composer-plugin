@@ -1,5 +1,8 @@
 # Kilo Prompt Composer
 
+> [!WARNING]
+> Prompt Composer is no longer maintained, and this package's 0.3 release gets no further updates. To share prompt text without it, reference files with `{file:path}` in strings in `kilo.jsonc`, such as an agent's prompt; one string can hold several references.
+
 Share reusable prompt text across native Kilo CLI agents, commands and on-demand skills with explicit inline includes.
 
 Requires Node **22.18+**. Tested with Kilo CLI **7.8.x**, starting at **7.8.27**.

@@ -1,5 +1,10 @@
 # Prompt Composer
 
+> [!WARNING]
+> Prompt Composer is no longer maintained and has no release for OpenCode 2. Version 0.3 stays on npm for OpenCode 1 and Kilo CLI, without further updates.
+>
+> To share prompt text without it, reference files with `{file:path}` in strings in `opencode.jsonc` or `kilo.jsonc`, such as an agent's prompt; one string can hold several references. Markdown agents, commands and skills carry their own text.
+
 Share reusable prompt text across native agents, commands and on-demand skills with explicit inline includes, in OpenCode and Kilo CLI.
 
 | Host | Package |
